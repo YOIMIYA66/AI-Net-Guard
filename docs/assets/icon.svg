@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="AI-Net-Guard logo">
+  <defs>
+    <linearGradient id="angBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#171E2E"/>
+      <stop offset="100%" stop-color="#0D111A"/>
+    </linearGradient>
+    <linearGradient id="angRim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#3E4F6E"/>
+      <stop offset="100%" stop-color="#1E2638"/>
+    </linearGradient>
+    <linearGradient id="angShield" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="55%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+    <linearGradient id="angShieldFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#142638"/>
+      <stop offset="100%" stop-color="#0B1320"/>
+    </linearGradient>
+  </defs>
+
+  <!-- App icon squircle matching relaypass / herdr-kanban family -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#angBg)"/>
+  <rect x="5" y="5" width="118" height="118" rx="27" fill="none" stroke="url(#angRim)" stroke-width="2"/>
+
+  <!-- Subtle perimeter radar arc -->
+  <circle cx="64" cy="64" r="44" fill="none" stroke="#23324A" stroke-width="1.5" stroke-dasharray="4 6"/>
+
+  <!-- Faceted kernel WFP shield -->
+  <path d="M 64 22 L 98 34 V 62 C 98 84 82.5 98.5 64 106 C 45.5 98.5 30 84 30 62 V 34 Z"
+        fill="url(#angShieldFill)" stroke="url(#angShield)" stroke-width="4.5" stroke-linejoin="round"/>
+
+  <!-- Inner static filter layers & fail-closed gate -->
+  <path d="M 64 33 L 88 41.5 V 61.5 C 88 77.5 76.8 88.5 64 94.5 C 51.2 88.5 40 77.5 40 61.5 V 41.5 Z"
+        fill="none" stroke="#29435E" stroke-width="1.6" stroke-linejoin="round"/>
+
+  <!-- Network flow gate: emerald pass check + subtle node dots -->
+  <path d="M 50 63 L 60 73 L 79 51"
+        fill="none" stroke="url(#angShield)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="64" cy="36" r="3" fill="#34D399"/>
+</svg>
