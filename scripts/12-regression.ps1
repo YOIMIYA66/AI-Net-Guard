@@ -974,7 +974,8 @@ New-Item -ItemType Directory -Path (Split-Path $badGeo) -Force | Out-Null
 Remove-Item -LiteralPath $tmpOut -Force -ErrorAction SilentlyContinue
 $code = 0
 try {
-    & (if (Test-Path (Join-Path (Join-Path $Root 'scripts') '11-geo-cn.ps1')) { Join-Path (Join-Path $Root 'scripts') '11-geo-cn.ps1' } else { Join-Path $Root '11-geo-cn.ps1' }) -Root $Root -GeoFile $badGeo -OutFile $tmpOut -Force -Quiet 2>$null | Out-Null
+    $geoScriptPath = if (Test-Path -LiteralPath (Join-Path (Join-Path $Root 'scripts') '11-geo-cn.ps1')) { Join-Path (Join-Path $Root 'scripts') '11-geo-cn.ps1' } else { Join-Path $Root '11-geo-cn.ps1' }
+    & $geoScriptPath -Root $Root -GeoFile $badGeo -OutFile $tmpOut -Force -Quiet 2>$null | Out-Null
     $code = $LASTEXITCODE
 }
 catch { $code = 99 }

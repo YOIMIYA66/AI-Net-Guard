@@ -171,7 +171,8 @@ if ($SkipVerification) { exit 0 }
 $psExe = (Get-Process -Id $PID).Path
 Write-Host ''
 Write-Host ('=== O2: elevated v5.4 run via ' + (Split-Path -Leaf $psExe) + ' ===') -ForegroundColor Cyan
-& $psExe -NoProfile -ExecutionPolicy Bypass -File (if (Test-Path (Join-Path (Join-Path $Root 'scripts') '07-mode.ps1')) { Join-Path (Join-Path $Root 'scripts') '07-mode.ps1' } else { Join-Path $Root '07-mode.ps1' })
+$modeScriptPath = if (Test-Path -LiteralPath (Join-Path (Join-Path $Root 'scripts') '07-mode.ps1')) { Join-Path (Join-Path $Root 'scripts') '07-mode.ps1' } else { Join-Path $Root '07-mode.ps1' }
+& $psExe -NoProfile -ExecutionPolicy Bypass -File $modeScriptPath
 $modeCode = $LASTEXITCODE
 
 $flagOk = Test-Path -LiteralPath (Join-Path $Root 'backup\v54-migrated.flag')
@@ -188,7 +189,8 @@ $sleepTrig = ($taskXml -match 'Kernel-Power') -and ($taskXml -match 'Power-Troub
 $regCode = $null
 if (-not $SkipRegression) {
     Write-Host ''
-    & $psExe -NoProfile -ExecutionPolicy Bypass -File (if (Test-Path (Join-Path (Join-Path $Root 'scripts') '12-regression.ps1')) { Join-Path (Join-Path $Root 'scripts') '12-regression.ps1' } else { Join-Path $Root '12-regression.ps1' })
+    $regScriptPath = if (Test-Path -LiteralPath (Join-Path (Join-Path $Root 'scripts') '12-regression.ps1')) { Join-Path (Join-Path $Root 'scripts') '12-regression.ps1' } else { Join-Path $Root '12-regression.ps1' }
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File $regScriptPath
     $regCode = $LASTEXITCODE
 }
 

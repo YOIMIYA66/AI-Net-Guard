@@ -1269,13 +1269,13 @@ c.commit(); c.close()
             $fullA2 = 'tun=1:xray_tun;net={' + $netA + '};cfg=101:2;pol=50:1;prot=0'
             $fullB1 = 'tun=1:xray_tun;net={' + $netB + '};cfg=100:1;pol=50:1;prot=0'
 
-            $cMissing = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA1 -WindowSeconds 4 -NowUtc $t0
+            $cMissing = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA1 -WindowSeconds 5 -NowUtc $t0
             Write-EventCoalesceState -MetaPath $coalPath -NetFp $netA -FullFp $fullA1 -NowUtc $t0
-            $cHit = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA1 -WindowSeconds 4 -NowUtc $t0.AddSeconds(1.5)
-            $cExpired = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA1 -WindowSeconds 4 -NowUtc $t0.AddSeconds(5.0)
-            $cNetSwitch = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netB -CurrentFullFp $fullB1 -WindowSeconds 4 -NowUtc $t0.AddSeconds(1.0)
-            $cCfgSwitch = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA2 -WindowSeconds 4 -NowUtc $t0.AddSeconds(1.0)
-            $cClockSkew = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA1 -WindowSeconds 4 -NowUtc $t0.AddSeconds(-2.0)
+            $cHit = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA1 -WindowSeconds 5 -NowUtc $t0.AddSeconds(4.5)
+            $cExpired = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA1 -WindowSeconds 5 -NowUtc $t0.AddSeconds(6.0)
+            $cNetSwitch = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netB -CurrentFullFp $fullB1 -WindowSeconds 5 -NowUtc $t0.AddSeconds(1.0)
+            $cCfgSwitch = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA2 -WindowSeconds 5 -NowUtc $t0.AddSeconds(1.0)
+            $cClockSkew = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA1 -WindowSeconds 5 -NowUtc $t0.AddSeconds(-2.0)
 
             $coalOk = (-not $cMissing.ShouldSkip) -and (-not $cMissing.NetworkChanged) -and `
                 $cHit.ShouldSkip -and (-not $cHit.NetworkChanged) -and `
@@ -1283,7 +1283,7 @@ c.commit(); c.close()
                 (-not $cNetSwitch.ShouldSkip) -and $cNetSwitch.NetworkChanged -and `
                 (-not $cCfgSwitch.ShouldSkip) -and (-not $cCfgSwitch.NetworkChanged) -and `
                 (-not $cClockSkew.ShouldSkip)
-            Assert-True 'Test-EventCoalesceState skips identical bursts within 4s, never skips network/config/window/skew changes, and flags NetworkChanged' `
+            Assert-True 'Test-EventCoalesceState skips identical bursts within 5s, never skips network/config/window/skew changes, and flags NetworkChanged' `
                 $coalOk ('hit=' + $cHit.ShouldSkip + ' exp=' + $cExpired.ShouldSkip + ' netSw=' + $cNetSwitch.NetworkChanged + ' cfgSw=' + $cCfgSwitch.ShouldSkip)
 
             # 27c. P0-3: Primary physical gateway metric selection & duplicate/no-gateway route wiring
@@ -1371,6 +1371,17 @@ c.commit(); c.close()
             ($buildGuiRaw -notmatch "\`$sf\.Name -eq '07-mode\.ps1'")
         Assert-True 'node-sync.meta uses UTF-8 without BOM across 02/07/10 and gui\build.ps1 omits duplicate root 07-mode.ps1' `
             $p2Ok 'P2-1 UTF-8 codec or P2-2 payload dedup check failed'
+
+        # 27h. No bare '(if (' subexpression bug after '&' or '-File' across scripts\*.ps1
+        $bareIfHits = New-Object System.Collections.Generic.List[string]
+        foreach ($sf in @(Get-ChildItem -LiteralPath (Join-Path $repo 'scripts') -Filter '*.ps1' -File)) {
+            $sTxt = [System.IO.File]::ReadAllText($sf.FullName, [System.Text.Encoding]::UTF8)
+            if ($sTxt -match '(?:&|-File)\s+\(if\s*\(') {
+                $bareIfHits.Add($sf.Name)
+            }
+        }
+        Assert-True 'No script uses bare (if (...) after & or -File (prevents CommandNotFoundException / false-pass exit=99)' `
+            ($bareIfHits.Count -eq 0) ($bareIfHits -join ', ')
     }
     finally {
         Remove-Item -LiteralPath $tmpDbDir -Recurse -Force -ErrorAction SilentlyContinue

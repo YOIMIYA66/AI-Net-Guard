@@ -1028,7 +1028,7 @@ function Test-EventCoalesceState {
         [string]$MetaPath,
         [string]$CurrentNetFp,
         [string]$CurrentFullFp,
-        [int]$WindowSeconds = 4,
+        [int]$WindowSeconds = 5,
         [DateTime]$NowUtc = [DateTime]::UtcNow
     )
 
@@ -2544,10 +2544,10 @@ try {
             $script:CoalesceInfo = Test-EventCoalesceState -MetaPath $eventCoalesceFile `
                 -CurrentNetFp $script:PreEventFp.NetFingerprint `
                 -CurrentFullFp $script:PreEventFp.FullFingerprint `
-                -WindowSeconds 4
+                -WindowSeconds 5
             $script:PhysicalNetworkChanged = [bool]$script:CoalesceInfo.NetworkChanged
             if ((-not $Upgrade) -and ($Mode -eq 'Auto') -and $script:CoalesceInfo.ShouldSkip) {
-                Say '[+] network event coalesced (identical state already verified within 4s)'
+                Say '[+] network event coalesced (identical state already verified within 5s)'
                 $handledEarly = $true
             }
             else {
@@ -3625,7 +3625,7 @@ if (-not $handledEarly) {
         $script:CoalesceInfo = Test-EventCoalesceState -MetaPath $eventCoalesceFile `
             -CurrentNetFp $ensuredFp.NetFingerprint `
             -CurrentFullFp $ensuredFp.FullFingerprint `
-            -WindowSeconds 4
+            -WindowSeconds 5
     }
     if ($script:CoalesceInfo -and $script:CoalesceInfo.LastNetFingerprint -and ($ensuredFp.NetFingerprint -ne $script:CoalesceInfo.LastNetFingerprint)) {
         $script:PhysicalNetworkChanged = $true
@@ -3724,10 +3724,6 @@ if (-not $handledEarly) {
                 Heal-StaleLoopbackProxyFast
             }
 
-            if ($script:missingRules.Count -eq 0 -and $ensuredFp) {
-                Write-EventCoalesceState -MetaPath $eventCoalesceFile -NetFp $ensuredFp.NetFingerprint -FullFp $ensuredFp.FullFingerprint
-            }
-
             if ($script:repairedItems.Count -gt 0) {
                 Write-MonitorLog ('auto-repaired: ' + ($script:repairedItems -join ', '))
             }
@@ -3755,6 +3751,10 @@ if (-not $handledEarly) {
 
             if (-not $Quiet) {
                 Show-Status
+            }
+
+            if ($script:missingRules.Count -eq 0 -and $ensuredFp) {
+                Write-EventCoalesceState -MetaPath $eventCoalesceFile -NetFp $ensuredFp.NetFingerprint -FullFp $ensuredFp.FullFingerprint
             }
 
             if ($script:missingRules.Count -gt 0) {

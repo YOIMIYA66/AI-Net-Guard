@@ -74,7 +74,8 @@ function Get-NetworkSnapshot {
 
 function Invoke-QuietVerify([string]$Reason) {
     try {
-        & (if (Test-Path (Join-Path (Join-Path $Root 'scripts') '07-mode.ps1')) { Join-Path (Join-Path $Root 'scripts') '07-mode.ps1' } else { Join-Path $Root '07-mode.ps1' }) -Mode Auto -Quiet -Root $Root -TunName $TunName | Out-Null
+        $modeScriptPath = if (Test-Path -LiteralPath (Join-Path (Join-Path $Root 'scripts') '07-mode.ps1')) { Join-Path (Join-Path $Root 'scripts') '07-mode.ps1' } else { Join-Path $Root '07-mode.ps1' }
+        & $modeScriptPath -Mode Auto -Quiet -Root $Root -TunName $TunName | Out-Null
         $code = $LASTEXITCODE
         if ($code -eq 0) { Log ($Reason + ': ok (static guard intact)') }
         elseif ($code -eq 2) { Log ($Reason + ': CN list invalid -> Protected (fail closed)') }
