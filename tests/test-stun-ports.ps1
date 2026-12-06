@@ -1168,9 +1168,19 @@ c.commit(); c.close()
             $evalSrc = ($fnNamesToExtract | ForEach-Object { $extractedFns[$_] }) -join "`r`n`r`n"
             . ([scriptblock]::Create($evalSrc))
 
-            # 27a. P0-1: Test-ShieldDriftFast behavioral test (multi-core union + stray sweep + missing NIC/port)
+            # 27a. P0-1: Test-ShieldDriftFast behavioral test (multi-core union + stray sweep + missing NIC/port + PS 5.1 decoy files)
             $mockV2Root = Join-Path $tmpDbDir 'mock-v2rayN'
-            foreach ($relExe in @('bin\xray\xray.exe', 'bin\sing_box\sing-box.exe', 'bin\mihomo\mihomo.exe', 'bin\mihomo\mihomo-windows-amd64-v1.exe')) {
+            foreach ($relExe in @(
+                'bin\xray\xray.exe',
+                'bin\sing_box\sing-box.exe',
+                'bin\mihomo\mihomo.exe',
+                'bin\mihomo\mihomo-windows-amd64-v1.exe',
+                'bin\cache.db',
+                'bin\geoip.dat',
+                'bin\xray\README.md',
+                'bin\xray\wintun.dll',
+                'bin\xray\xray.exe.orig'
+            )) {
                 $fullExe = Join-Path $mockV2Root $relExe
                 New-Item -ItemType Directory -Path (Split-Path -Parent $fullExe) -Force | Out-Null
                 [System.IO.File]::WriteAllText($fullExe, 'mock', (New-Object System.Text.UTF8Encoding($false)))
@@ -1244,6 +1254,8 @@ c.commit(); c.close()
             $shieldUnionOk = ($shield15Raw -match '\[string\]\$V2rayNRoot') -and `
                 ($shield15Raw -match 'function Add-DiscoveredCorePath') -and `
                 ($shield15Raw -match 'removed stale') -and `
+                ($shield15Raw -notmatch 'Get-ChildItem -LiteralPath \$br -Recurse -Include') -and `
+                ($mode07Updated -notmatch 'Get-ChildItem -LiteralPath \$br -Recurse -Include') -and `
                 ($mode07Updated -match "'-V2rayNRoot',\s*\`$V2rayNRoot")
             Assert-True '15-webrtc-browser-shield and 07-mode share V2rayNRoot union core discovery and sweep uninstalled CoreSTUN rules' `
                 $shieldUnionOk 'union discovery or stray CoreSTUN sweep wiring missing'

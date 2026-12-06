@@ -363,8 +363,9 @@ foreach ($pn in @('v2rayN', 'v2rayN-Core')) {
 }
 $appBin = Join-Path $env:APPDATA 'v2rayN\bin'
 if (Test-Path -LiteralPath $appBin) { [void]$binRoots.Add($appBin) }
+$knownCoreExeNames = @('xray.exe', 'sing-box.exe', 'mihomo.exe', 'mihomo-windows-amd64-v1.exe')
 foreach ($br in @($binRoots)) {
-    foreach ($f in @(Get-ChildItem -LiteralPath $br -Recurse -Include 'xray.exe', 'sing-box.exe', 'mihomo.exe', 'mihomo-windows-amd64-v1.exe' -File -ErrorAction SilentlyContinue)) {
+    foreach ($f in @(Get-ChildItem -LiteralPath $br -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $knownCoreExeNames -contains $_.Name })) {
         Add-DiscoveredCorePath $f.FullName
     }
 }

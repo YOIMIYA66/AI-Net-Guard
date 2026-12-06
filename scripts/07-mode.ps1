@@ -2660,9 +2660,10 @@ function Test-ShieldDriftFast($Analysis, $PhysNics) {
             }
         }
     }
+    $knownCoreExeNames = @('xray.exe', 'sing-box.exe', 'mihomo.exe', 'mihomo-windows-amd64-v1.exe')
     foreach ($br in @($binRoots)) {
         try {
-            foreach ($f in @(Get-ChildItem -LiteralPath $br -Recurse -Include 'xray.exe', 'sing-box.exe', 'mihomo.exe', 'mihomo-windows-amd64-v1.exe' -File -ErrorAction SilentlyContinue)) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $br -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $knownCoreExeNames -contains $_.Name })) {
                 $t = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
                 if ($t) { [void]$coreTagSet.Add($t) }
             }
