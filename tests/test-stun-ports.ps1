@@ -1052,7 +1052,7 @@ c.commit(); c.close()
         $modeEventQueueOk = ($mode07Updated -match '<MultipleInstancesPolicy>Queue</MultipleInstancesPolicy>') -and `
             ($mode07Updated -notmatch '<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>') -and `
             ($mode07Updated -match 'function Sync-ForeignPhysicalBlockIfNeeded') -and `
-            ($mode07Updated -match 'Sync-NodeRuleFast -Analysis \$lateAnalysis[\r\n]+\s+Sync-ForeignPhysicalBlockIfNeeded -RuleStates \$lateAnalysis\.States')
+            ($mode07Updated -match 'Sync-NodeRuleFast -Analysis \$lateAnalysis[^\r\n]*[\r\n]+\s+Sync-ForeignPhysicalBlockIfNeeded -RuleStates \$lateAnalysis\.States')
         Assert-True '07-mode uses MultipleInstancesPolicy=Queue on AI-Guard-Mode-Event and refreshes Foreign-Physical after late-settle node sync' `
             $modeEventQueueOk 'event queue or late-settle foreign-block sync wiring missing'
 
@@ -1133,6 +1133,232 @@ c.commit(); c.close()
         }
         Assert-True '07-mode Show-Status reads WebRTC FW status from Registry ruleStates and enforces both UDP and TCP active' `
             ($wrtcStatusUsesRegOk -and $wrtcMatrixOk) ('regWire=' + $wrtcStatusUsesRegOk + ' matrix=' + $wrtcMatrixOk)
+
+        # ---------------------------------------------------------------- 27. Hotspot switch P0-P2 behavioral & wiring gates
+        $mode07Path = Join-Path $repo 'scripts\07-mode.ps1'
+        $mode07Tokens = $null
+        $mode07ParseErrs = $null
+        $mode07Ast = [System.Management.Automation.Language.Parser]::ParseFile($mode07Path, [ref]$mode07Tokens, [ref]$mode07ParseErrs)
+        Assert-True '07-mode.ps1 parses with zero AST errors for Section 27 behavioral extraction' `
+            ($mode07ParseErrs.Count -eq 0) ('parseErrs=' + $mode07ParseErrs.Count)
+
+        $fnNamesToExtract = @(
+            'Get-IPv4MaskBytes',
+            'Get-IPv4PrefixFromMask',
+            'Get-IPv4NetworkText',
+            'ConvertTo-IPv4CidrSet',
+            'Test-TunLocalAddressDrift',
+            'Parse-Ipv4RouteTableFast',
+            'Test-EventCoalesceState',
+            'Write-EventCoalesceState',
+            'Test-ShieldDriftFast'
+        )
+        $extractedFns = @{}
+        foreach ($fnDef in @($mode07Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true))) {
+            if ($fnNamesToExtract -contains $fnDef.Name) {
+                $extractedFns[$fnDef.Name] = $fnDef.Extent.Text
+            }
+        }
+        $missingFns = @($fnNamesToExtract | Where-Object { -not $extractedFns.ContainsKey($_) })
+        Assert-True '07-mode.ps1 exports all Section 27 helper functions' `
+            ($missingFns.Count -eq 0) ('missing=' + ($missingFns -join ','))
+
+        if ($missingFns.Count -eq 0) {
+            # Evaluate extracted helpers in an isolated child scope via dot-sourced scriptblock
+            $evalSrc = ($fnNamesToExtract | ForEach-Object { $extractedFns[$_] }) -join "`r`n`r`n"
+            . ([scriptblock]::Create($evalSrc))
+
+            # 27a. P0-1: Test-ShieldDriftFast behavioral test (multi-core union + stray sweep + missing NIC/port)
+            $mockV2Root = Join-Path $tmpDbDir 'mock-v2rayN'
+            foreach ($relExe in @('bin\xray\xray.exe', 'bin\sing_box\sing-box.exe', 'bin\mihomo\mihomo.exe', 'bin\mihomo\mihomo-windows-amd64-v1.exe')) {
+                $fullExe = Join-Path $mockV2Root $relExe
+                New-Item -ItemType Directory -Path (Split-Path -Parent $fullExe) -Force | Out-Null
+                [System.IO.File]::WriteAllText($fullExe, 'mock', (New-Object System.Text.UTF8Encoding($false)))
+            }
+            $savedV2Root = $V2rayNRoot
+            $savedKnownTuns = $knownTunNames
+            $savedStunPorts = $stunPorts
+            try {
+                $V2rayNRoot = $mockV2Root
+                $knownTunNames = @('xray_tun', 'singbox_tun', 'mihomo_tun', 'Meta', 'Mihomo')
+                $stunPorts = @(Get-StunGuardPortStrings)
+
+                $mockNicGuid = '{11111111-2222-3333-4444-555555555555}'
+                $mockPhysNics = @([pscustomobject]@{
+                    Name        = 'WLAN'
+                    Description = 'Mock Wi-Fi 6 Adapter'
+                    Id          = $mockNicGuid
+                })
+                $portTokens = ($stunPorts | ForEach-Object { 'RPort=' + $_ }) -join '|'
+
+                $buildHealthyRaw = {
+                    $r = @{
+                        'AI-Guard-Allow-Node-TCP' = ('v2.33|Action=Allow|Active=TRUE|Dir=Out|Protocol=6|RA4=203.0.113.10|RPort=443|App=' + (Join-Path $mockV2Root 'bin\xray\xray.exe') + '|Name=AI-Guard-Allow-Node-TCP|')
+                    }
+                    foreach ($bTag in @('Chrome', 'Edge')) {
+                        $r[('AI-Guard-Block-WebRTC-' + $bTag + '-PhysUDP')] = ('v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=17|IF=' + $mockNicGuid + '|Name=AI-Guard-Block-WebRTC-' + $bTag + '-PhysUDP|')
+                    }
+                    foreach ($cTag in @('xray', 'sing-box', 'mihomo', 'mihomo-windows-amd64-v1')) {
+                        foreach ($proto in @('UDP', 'TCP')) {
+                            $rn = 'AI-Guard-Block-WebRTC-' + $cTag + '-CoreSTUN-' + $proto
+                            $r[$rn] = ('v2.33|Action=Block|Active=TRUE|Dir=Out|' + $portTokens + '|IF=' + $mockNicGuid + '|Name=' + $rn + '|')
+                        }
+                    }
+                    return $r
+                }
+
+                $hasHostBrowser = (
+                    (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe')) -or
+                    (Test-Path -LiteralPath (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe')) -or
+                    (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe')) -or
+                    (Test-Path -LiteralPath (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'))
+                )
+
+                if ($hasHostBrowser) {
+                    $rawHealthy = & $buildHealthyRaw
+                    $driftHealthy = Test-ShieldDriftFast ([pscustomobject]@{ RawByRule = $rawHealthy }) $mockPhysNics
+
+                    $rawMissingIf = & $buildHealthyRaw
+                    $rawMissingIf['AI-Guard-Block-WebRTC-sing-box-CoreSTUN-UDP'] = ('v2.33|Action=Block|Active=TRUE|Dir=Out|' + $portTokens + '|IF={99999999-9999-9999-9999-999999999999}|Name=AI-Guard-Block-WebRTC-sing-box-CoreSTUN-UDP|')
+                    $driftMissingIf = Test-ShieldDriftFast ([pscustomobject]@{ RawByRule = $rawMissingIf }) $mockPhysNics
+
+                    $rawMissingPort = & $buildHealthyRaw
+                    $rawMissingPort['AI-Guard-Block-WebRTC-mihomo-CoreSTUN-TCP'] = $rawMissingPort['AI-Guard-Block-WebRTC-mihomo-CoreSTUN-TCP'].Replace('|RPort=19309', '')
+                    $driftMissingPort = Test-ShieldDriftFast ([pscustomobject]@{ RawByRule = $rawMissingPort }) $mockPhysNics
+
+                    $rawStrayCore = & $buildHealthyRaw
+                    $rawStrayCore['AI-Guard-Block-WebRTC-ghostcore-CoreSTUN-UDP'] = ('v2.33|Action=Block|Active=TRUE|Dir=Out|' + $portTokens + '|IF=' + $mockNicGuid + '|Name=AI-Guard-Block-WebRTC-ghostcore-CoreSTUN-UDP|')
+                    $driftStrayCore = Test-ShieldDriftFast ([pscustomobject]@{ RawByRule = $rawStrayCore }) $mockPhysNics
+
+                    Assert-True 'Test-ShieldDriftFast returns clean for healthy multi-core standby rules and detects missing NIC, missing port, or uninstalled stray core' `
+                        ((-not $driftHealthy) -and $driftMissingIf -and $driftMissingPort -and $driftStrayCore) `
+                        ('healthy=' + $driftHealthy + ' missingIf=' + $driftMissingIf + ' missingPort=' + $driftMissingPort + ' stray=' + $driftStrayCore)
+                }
+            }
+            finally {
+                $V2rayNRoot = $savedV2Root
+                $knownTunNames = $savedKnownTuns
+                $stunPorts = $savedStunPorts
+            }
+
+            $shieldUnionOk = ($shield15Raw -match '\[string\]\$V2rayNRoot') -and `
+                ($shield15Raw -match 'function Add-DiscoveredCorePath') -and `
+                ($shield15Raw -match 'removed stale') -and `
+                ($mode07Updated -match "'-V2rayNRoot',\s*\`$V2rayNRoot")
+            Assert-True '15-webrtc-browser-shield and 07-mode share V2rayNRoot union core discovery and sweep uninstalled CoreSTUN rules' `
+                $shieldUnionOk 'union discovery or stray CoreSTUN sweep wiring missing'
+
+            # 27b. P0-2: Event coalescing & network-change detection behavioral test
+            $coalPath = Join-Path $tmpDbDir 'event-coalesce.meta'
+            $t0 = [DateTime]::SpecifyKind([DateTime]::new(2026, 12, 6, 12, 0, 0), [DateTimeKind]::Utc)
+            $netA = 'gw=192.168.1.1;nics=NIC1=192.168.1.10@192.168.1.1'
+            $netB = 'gw=172.20.10.1;nics=NIC2=172.20.10.2@172.20.10.1'
+            $fullA1 = 'tun=1:xray_tun;net={' + $netA + '};cfg=100:1;pol=50:1;prot=0'
+            $fullA2 = 'tun=1:xray_tun;net={' + $netA + '};cfg=101:2;pol=50:1;prot=0'
+            $fullB1 = 'tun=1:xray_tun;net={' + $netB + '};cfg=100:1;pol=50:1;prot=0'
+
+            $cMissing = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA1 -WindowSeconds 4 -NowUtc $t0
+            Write-EventCoalesceState -MetaPath $coalPath -NetFp $netA -FullFp $fullA1 -NowUtc $t0
+            $cHit = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA1 -WindowSeconds 4 -NowUtc $t0.AddSeconds(1.5)
+            $cExpired = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA1 -WindowSeconds 4 -NowUtc $t0.AddSeconds(5.0)
+            $cNetSwitch = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netB -CurrentFullFp $fullB1 -WindowSeconds 4 -NowUtc $t0.AddSeconds(1.0)
+            $cCfgSwitch = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA2 -WindowSeconds 4 -NowUtc $t0.AddSeconds(1.0)
+            $cClockSkew = Test-EventCoalesceState -MetaPath $coalPath -CurrentNetFp $netA -CurrentFullFp $fullA1 -WindowSeconds 4 -NowUtc $t0.AddSeconds(-2.0)
+
+            $coalOk = (-not $cMissing.ShouldSkip) -and (-not $cMissing.NetworkChanged) -and `
+                $cHit.ShouldSkip -and (-not $cHit.NetworkChanged) -and `
+                (-not $cExpired.ShouldSkip) -and (-not $cExpired.NetworkChanged) -and `
+                (-not $cNetSwitch.ShouldSkip) -and $cNetSwitch.NetworkChanged -and `
+                (-not $cCfgSwitch.ShouldSkip) -and (-not $cCfgSwitch.NetworkChanged) -and `
+                (-not $cClockSkew.ShouldSkip)
+            Assert-True 'Test-EventCoalesceState skips identical bursts within 4s, never skips network/config/window/skew changes, and flags NetworkChanged' `
+                $coalOk ('hit=' + $cHit.ShouldSkip + ' exp=' + $cExpired.ShouldSkip + ' netSw=' + $cNetSwitch.NetworkChanged + ' cfgSw=' + $cCfgSwitch.ShouldSkip)
+
+            # 27c. P0-3: Primary physical gateway metric selection & duplicate/no-gateway route wiring
+            $mockRouteLines = @(
+                '          0.0.0.0          0.0.0.0         On-link        172.18.0.1      0',
+                '          0.0.0.0          0.0.0.0      192.168.1.1    192.168.1.10     55',
+                '          0.0.0.0          0.0.0.0      172.20.10.1    172.20.10.2      25',
+                '     203.0.113.10  255.255.255.255      192.168.1.1    192.168.1.10     36',
+                '    198.51.100.20  255.255.255.255      192.168.1.1    192.168.1.10     36',
+                '    198.51.100.20  255.255.255.255      172.20.10.1    172.20.10.2      26'
+            )
+            $rtParsed = Parse-Ipv4RouteTableFast -RouteLines $mockRouteLines `
+                -ActivePhysGws @('192.168.1.1', '172.20.10.1') `
+                -ActivePhysIps @('192.168.1.10', '172.20.10.2') `
+                -ActiveTunIps @('172.18.0.1')
+            $rtOk = ($rtParsed.PrimaryGateway -eq '172.20.10.1') -and ($rtParsed.PrimaryMetric -eq 25) -and `
+                ($rtParsed.LiveHostGateways['203.0.113.10'].Count -eq 1) -and `
+                ($rtParsed.LiveHostGateways['203.0.113.10'][0] -eq '192.168.1.1') -and `
+                ($rtParsed.LiveHostGateways['198.51.100.20'].Count -eq 2)
+            Assert-True 'Parse-Ipv4RouteTableFast selects lowest-metric physical gateway (ignoring TUN metric 0) and detects stale/duplicate /32 host routes' `
+                $rtOk ('gw=' + $rtParsed.PrimaryGateway + ' metric=' + $rtParsed.PrimaryMetric)
+
+            $p03WireOk = ($mode07Updated -match 'node-route-cleared\(no-gateway\)') -and `
+                ($mode07Updated -match '\$curHostRoute\.Count -ne 1') -and `
+                ($mode07Updated -match '\$curV6\.Count -ne 1') -and `
+                ($mode07Updated -match '\[switch\]\$ForceDomainRefresh') -and `
+                ($mode07Updated -match 'ForceDomainRefresh:\$script:PhysicalNetworkChanged') -and `
+                ($sync10Updated -match 'Sort-Object \{ \[int\]\$_\.RouteMetric \+ \[int\]\$_\.InterfaceMetric \}') -and `
+                ($sync10Updated -match '\$curHostRoute\.Count -ne 1') -and `
+                ($sync10Updated -match '\$curV6Route\.Count -ne 1') -and `
+                ($rollback -match "'event-coalesce\.meta'")
+            Assert-True '07-mode, 10-sync-node-rule, and 09-rollback wire no-gateway route pruning, metric sort, domain cache invalidation, and coalesce cleanup' `
+                $p03WireOk 'P0-3 route/domain-refresh/rollback wiring check failed'
+
+            # 27d. P1-1: Test-TunLocalAddressDrift behavioral test (iPhone 172.20.10.x & CGNAT 100.64.x.x collisions)
+            $tunRawNoLa = 'v2.33|Action=Allow|Active=TRUE|Dir=Out|IF={7D7D9015-6C82-D838-2430-F41B93B28148}|Name=AI-Guard-Allow-TUN|'
+            $tunRawFull = 'v2.33|Action=Allow|Active=TRUE|Dir=Out|LA4=172.18.0.0/255.255.0.0|LA4=172.19.0.0/255.255.0.0|LA4=172.20.0.0/255.255.0.0|LA4=198.18.0.0/255.254.0.0|LA4=100.64.0.0/255.192.0.0|LA4=172.18.0.1|LA6=fc00::/7|LA6=fe80::/10|Name=AI-Guard-Allow-TUN|'
+            $tunRawNo17220 = 'v2.33|Action=Allow|Active=TRUE|Dir=Out|LA4=172.18.0.0/255.255.0.0|LA4=172.19.0.0/255.255.0.0|LA4=198.18.0.0/255.254.0.0|LA4=100.64.0.0/255.192.0.0|LA4=172.18.0.1|LA6=fc00::/7|LA6=fe80::/10|Name=AI-Guard-Allow-TUN|'
+            $expNormal = @('172.18.0.1', '172.18.0.0/16', '172.19.0.0/16', '172.20.0.0/16', '198.18.0.0/15', '100.64.0.0/10', 'fc00::/7', 'fe80::/10')
+            $expTunDown = @('172.18.0.0/16', '172.19.0.0/16', '172.20.0.0/16', '198.18.0.0/15', '100.64.0.0/10', 'fc00::/7', 'fe80::/10')
+            $expIphone = @('172.18.0.1', '172.18.0.0/16', '172.19.0.0/16', '198.18.0.0/15', '100.64.0.0/10', 'fc00::/7', 'fe80::/10')
+            $expCgnat = @('172.18.0.1', '172.18.0.0/16', '172.19.0.0/16', '172.20.0.0/16', '198.18.0.0/15', 'fc00::/7', 'fe80::/10')
+
+            $dNoLa = Test-TunLocalAddressDrift -RawRule $tunRawNoLa -ExpectedAddrs $expNormal -PhysicalIps @('192.168.1.10')
+            $dNormalUp = Test-TunLocalAddressDrift -RawRule $tunRawFull -ExpectedAddrs $expNormal -PhysicalIps @('192.168.1.10')
+            $dNormalDown = Test-TunLocalAddressDrift -RawRule $tunRawFull -ExpectedAddrs $expTunDown -PhysicalIps @('192.168.1.10')
+            $dIphoneCollide = Test-TunLocalAddressDrift -RawRule $tunRawFull -ExpectedAddrs $expIphone -PhysicalIps @('172.20.10.2')
+            $dIphoneFixed = Test-TunLocalAddressDrift -RawRule $tunRawNo17220 -ExpectedAddrs $expIphone -PhysicalIps @('172.20.10.2')
+            $dReturnWifi = Test-TunLocalAddressDrift -RawRule $tunRawNo17220 -ExpectedAddrs $expNormal -PhysicalIps @('192.168.1.10')
+            $dCgnatCollide = Test-TunLocalAddressDrift -RawRule $tunRawFull -ExpectedAddrs $expCgnat -PhysicalIps @('100.64.5.2')
+
+            $tunDriftOk = $dNoLa -and (-not $dNormalUp) -and (-not $dNormalDown) -and `
+                $dIphoneCollide -and (-not $dIphoneFixed) -and $dReturnWifi -and $dCgnatCollide
+            Assert-True 'Test-TunLocalAddressDrift catches hotspot subnet overlap (172.20.10.x / 100.64.x.x), restores on return, and stays silent on TUN toggle' `
+                $tunDriftOk ('noLa=' + $dNoLa + ' up=' + $dNormalUp + ' down=' + $dNormalDown + ' iph=' + $dIphoneCollide + ' fixed=' + $dIphoneFixed + ' ret=' + $dReturnWifi + ' cgnat=' + $dCgnatCollide)
+        }
+
+        # 27e. P1-2: DHCPv6/NDP internal classification, policy disable, and quarantine self-prune
+        $v6NoQuarantineOk = ($mode07Updated -match "\`$isIpv6BootstrapRule = \(\`$ruleIdent -in @\('AI-Guard-Allow-DHCPv6', 'AI-Guard-Allow-NDP'\)\)") -and `
+            ($mode07Updated -match "foreach \(\`$v6BootRule in @\('AI-Guard-Allow-DHCPv6', 'AI-Guard-Allow-NDP'\)\)") -and `
+            ($mode07Updated -match "\(\[string\]\`$qItem\.Name\) -in @\('AI-Guard-Allow-DHCPv6', 'AI-Guard-Allow-NDP'\)")
+        Assert-True '07-mode treats AI-Guard-Allow-DHCPv6/NDP as policy-managed internal rules and self-prunes them from rogue quarantine' `
+            $v6NoQuarantineOk 'DHCPv6/NDP internal classification or self-prune missing'
+
+        # 27f. P1-3: GUI SystemProbeService aligns with R26 spoofed/blanket AI-Guard-* rogue validation
+        $probeSvcRaw = [System.IO.File]::ReadAllText((Join-Path $repo 'gui\Services\SystemProbeService.cs'), [System.Text.Encoding]::UTF8)
+        $guiR26Ok = ($probeSvcRaw -match 'IsAuthorizedAiGuardRule') -and `
+            ($probeSvcRaw -match 'isDangerousBlanket') -and `
+            ($probeSvcRaw -match 'AI-Guard-Allow-Candidates-') -and `
+            ($probeSvcRaw -match 'AI-Guard-Allow-Pinned-') -and `
+            ($probeSvcRaw -match 'AI-Guard-Allow-DHCPv6') -and `
+            ($probeSvcRaw -match 'ExtractRuleField\(v,\s*"Dir"\)')
+        Assert-True 'GUI SystemProbeService mirrors 07-mode R26 blanket and spoofed AI-Guard-* rule validation' `
+            $guiR26Ok 'SystemProbeService R26 alignment check failed'
+
+        # 27g. P2-1 & P2-2: node-sync.meta UTF-8 no-BOM codec & no duplicate root 07-mode.ps1 in payload.zip
+        $ks02Raw = [System.IO.File]::ReadAllText((Join-Path $repo 'scripts\02-killswitch.ps1'), [System.Text.Encoding]::UTF8)
+        $buildGuiRaw = [System.IO.File]::ReadAllText((Join-Path $repo 'gui\build.ps1'), [System.Text.Encoding]::UTF8)
+        $p2Ok = ($mode07Updated -notmatch 'nodeMeta.*-Encoding ASCII') -and `
+            ($sync10Updated -notmatch 'nodeMeta.*-Encoding ASCII') -and `
+            ($ks02Raw -notmatch 'node-sync\.meta.*-Encoding ASCII') -and `
+            ($mode07Updated -match 'WriteAllText\(\$nodeMeta,.*UTF8Encoding\(\$false\)') -and `
+            ($sync10Updated -match 'WriteAllText\(\$nodeMeta,.*UTF8Encoding\(\$false\)') -and `
+            ($ks02Raw -match "WriteAllText\(\(Join-Path \`$BackupDir 'node-sync\.meta'\).*UTF8Encoding\(\`$false\)") -and `
+            ($buildGuiRaw -notmatch "\`$sf\.Name -eq '07-mode\.ps1'")
+        Assert-True 'node-sync.meta uses UTF-8 without BOM across 02/07/10 and gui\build.ps1 omits duplicate root 07-mode.ps1' `
+            $p2Ok 'P2-1 UTF-8 codec or P2-2 payload dedup check failed'
     }
     finally {
         Remove-Item -LiteralPath $tmpDbDir -Recurse -Force -ErrorAction SilentlyContinue

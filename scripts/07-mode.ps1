@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.8 - zero-resident static guard, persistent GUI/CLI policy engine, multi-core auto node sync, drift quarantine, SMHNR hardening, and event-task manager.
+    AI-Net-Guard v5.9.9 - zero-resident static guard, persistent GUI/CLI policy engine, multi-core auto node sync, drift quarantine, SMHNR hardening, and event-task manager.
 
 .DESCRIPTION
     The guard itself is 100% STATIC in Windows kernel WFP (BFE / tcpip.sys):
@@ -168,6 +168,7 @@ $cnSig = Join-Path $Root 'backup\cn-rule.sig'
 $cnMeta = Join-Path $Root 'backup\cn-file.meta'
 $nodeMeta = Join-Path $Root 'backup\node-sync.meta'
 $nodeRoutesMeta = Join-Path $Root 'backup\node-routes.meta'
+$eventCoalesceFile = Join-Path $Root 'backup\event-coalesce.meta'
 $v54Flag = Join-Path $Root 'backup\v54-migrated.flag'
 $quarantineFile = Join-Path $Root 'backup\auto-disabled-outbound-allow.json'
 $allowExceptionsFile = Join-Path $Root 'backup\allowed-outbound-rules.json'
@@ -458,7 +459,9 @@ function Get-TunAllowedLocalAddressesFast {
     $tunIps = New-Object System.Collections.Generic.List[string]
     try {
         foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($ni.OperationalStatus -ne 'Up') { continue }
             $isTun = Test-IsTunInterface $ni
+            if (-not $isTun -and ($ni.Description -match 'Loopback|WAN Miniport' -or $ni.NetworkInterfaceType -eq 'Loopback')) { continue }
             foreach ($ua in $ni.GetIPProperties().UnicastAddresses) {
                 $ip = $ua.Address
                 if (-not $ip) { continue }
@@ -497,6 +500,59 @@ function Get-TunAllowedLocalAddressesFast {
         if (-not $out.Contains($v6cidr)) { $out.Add($v6cidr) }
     }
     return ,$out.ToArray()
+}
+
+function Test-TunLocalAddressDrift {
+    param(
+        [string]$RawRule,
+        [string[]]$ExpectedAddrs,
+        [string[]]$PhysicalIps = @()
+    )
+    if (-not $RawRule) { return $false }
+    $curLa4 = @([regex]::Matches($RawRule, '(?:^|\|)LA4=([^|]+)') | ForEach-Object { $_.Groups[1].Value })
+    if ($curLa4.Count -eq 0) { return $true }
+    $curCidrs = @(ConvertTo-IPv4CidrSet $curLa4)
+    if ($curCidrs.Count -eq 0) { return $true }
+
+    # 1) Reject any current LA4 CIDR that covers a live physical NIC IPv4 (e.g. iPhone hotspot 172.20.10.x or CGNAT 100.64.x.x)
+    foreach ($pip in @($PhysicalIps)) {
+        if (-not $pip -or ($pip -notmatch '^\d{1,3}(\.\d{1,3}){3}$')) { continue }
+        $pb = ([System.Net.IPAddress]::Parse($pip)).GetAddressBytes()
+        $ph = ([uint32]$pb[0] -shl 24) -bor ([uint32]$pb[1] -shl 16) -bor ([uint32]$pb[2] -shl 8) -bor [uint32]$pb[3]
+        foreach ($cc in $curCidrs) {
+            $cp = $cc -split '/'
+            $plen = [int]$cp[1]
+            $nb = ([System.Net.IPAddress]::Parse($cp[0])).GetAddressBytes()
+            $nh = ([uint32]$nb[0] -shl 24) -bor ([uint32]$nb[1] -shl 16) -bor ([uint32]$nb[2] -shl 8) -bor [uint32]$nb[3]
+            $mask = if ($plen -eq 0) { [uint32]0 } else { [uint32]::MaxValue -shl (32 - $plen) }
+            if (($ph -band $mask) -eq ($nh -band $mask)) { return $true }
+        }
+    }
+
+    # 2) Ensure every expected standard TUN CIDR (and active TUN IP) is present or covered
+    $curSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($cc in $curCidrs) { [void]$curSet.Add($cc) }
+    foreach ($expCidr in @(ConvertTo-IPv4CidrSet $ExpectedAddrs)) {
+        if ($curSet.Contains($expCidr)) { continue }
+        $ep = $expCidr -split '/'
+        if ([int]$ep[1] -eq 32) {
+            $eb = ([System.Net.IPAddress]::Parse($ep[0])).GetAddressBytes()
+            $eh = ([uint32]$eb[0] -shl 24) -bor ([uint32]$eb[1] -shl 16) -bor ([uint32]$eb[2] -shl 8) -bor [uint32]$eb[3]
+            $covered = $false
+            foreach ($cc in $curCidrs) {
+                $cp = $cc -split '/'
+                $plen = [int]$cp[1]
+                $nb = ([System.Net.IPAddress]::Parse($cp[0])).GetAddressBytes()
+                $nh = ([uint32]$nb[0] -shl 24) -bor ([uint32]$nb[1] -shl 16) -bor ([uint32]$nb[2] -shl 8) -bor [uint32]$nb[3]
+                $mask = if ($plen -eq 0) { [uint32]0 } else { [uint32]::MaxValue -shl (32 - $plen) }
+                if (($eh -band $mask) -eq ($nh -band $mask)) { $covered = $true; break }
+            }
+            if ($covered) { continue }
+        }
+        return $true
+    }
+
+    return $false
 }
 
 function Get-RunningCoreProcessesFast {
@@ -615,8 +671,7 @@ function Get-FirewallRuleAnalysis {
                 ($v -match '(^|\|)App=') -and ($v -match '(^|\|)RA[46]=')
             $isPinnedRule = ($ruleIdent -match '^AI-Guard-Allow-Pinned-[A-Za-z0-9._-]+-(TCP|UDP)$') -and
                 ($v -match '(^|\|)App=') -and ($v -match '(^|\|)RA[46]=')
-            $isIpv6BootstrapRule = (-not $guardPolicy.DisablePhysicalIpv6) -and
-                ($ruleIdent -in @('AI-Guard-Allow-DHCPv6', 'AI-Guard-Allow-NDP')) -and
+            $isIpv6BootstrapRule = ($ruleIdent -in @('AI-Guard-Allow-DHCPv6', 'AI-Guard-Allow-NDP')) -and
                 ($v -match '(^|\|)RA6=')
             $isAuthorizedAiGuard = $isAiGuard -and (-not $isDangerousBlanket) -and (
                 ($ruleIdent -match '^AI-Guard-(Allow|Block)-(CN|TUN|TUN-Alt|PhysicalIP-On-TUN|Foreign-Physical|Foreign-Physical-IPv6|Node-TCP|Node-UDP|DoH-Ali|DHCP|LAN|NCSI|Core-.*|WebRTC-.*)$') -or
@@ -810,11 +865,227 @@ function Parse-ProxyConfigFast($Cfg) {
 }
 
 function Test-NodeMetaFastHit([string]$StampPrefix) {
-    if (-not (Test-Path -LiteralPath $nodeMeta)) { return $false }
+    if (-not $StampPrefix -or -not (Test-Path -LiteralPath $nodeMeta)) { return $false }
     try {
-        return ((Get-Content -LiteralPath $nodeMeta -Raw -Encoding UTF8).Trim().StartsWith($StampPrefix))
+        return ([System.IO.File]::ReadAllText($nodeMeta, [System.Text.Encoding]::UTF8).Trim().StartsWith($StampPrefix))
     }
     catch { return $false }
+}
+
+function Parse-Ipv4RouteTableFast {
+    param(
+        [string[]]$RouteLines,
+        [string[]]$ActivePhysGws = @(),
+        [string[]]$ActivePhysIps = @(),
+        [string[]]$ActiveTunIps = @()
+    )
+
+    $gwSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($g in @($ActivePhysGws)) { if ($g) { [void]$gwSet.Add($g) } }
+    $physIpSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @($ActivePhysIps)) { if ($p) { [void]$physIpSet.Add($p) } }
+    $tunIpSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($t in @($ActiveTunIps)) { if ($t) { [void]$tunIpSet.Add($t) } }
+
+    $primaryGw = ''
+    $bestMetric = [int]::MaxValue
+    $liveHostGw = @{}
+
+    foreach ($rl in @($RouteLines)) {
+        $line = [string]$rl
+        if ($line -match '^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+)\s*$') {
+            $gw = $matches[1]
+            $ifIp = $matches[2]
+            $metric = [int]$matches[3]
+            if ($gw -eq '0.0.0.0') { continue }
+            if ($tunIpSet.Contains($ifIp)) { continue }
+            if (($gwSet.Count -gt 0 -and $gwSet.Contains($gw)) -or ($physIpSet.Count -gt 0 -and $physIpSet.Contains($ifIp))) {
+                if ($metric -lt $bestMetric) {
+                    $bestMetric = $metric
+                    $primaryGw = $gw
+                }
+            }
+            continue
+        }
+        if ($line -match '^\s*(\d+\.\d+\.\d+\.\d+)\s+255\.255\.255\.255\s+(\d+\.\d+\.\d+\.\d+)\s+') {
+            $dst = $matches[1]
+            $nh = $matches[2]
+            if (-not $liveHostGw.ContainsKey($dst)) {
+                $liveHostGw[$dst] = New-Object System.Collections.Generic.List[string]
+            }
+            $liveHostGw[$dst].Add($nh)
+        }
+    }
+
+    return [pscustomobject]@{
+        PrimaryGateway   = $primaryGw
+        PrimaryMetric    = $(if ($bestMetric -lt [int]::MaxValue) { $bestMetric } else { -1 })
+        LiveHostGateways = $liveHostGw
+    }
+}
+
+function Get-NetworkEventFingerprint {
+    $activeTunNames = New-Object System.Collections.Generic.List[string]
+    $physEntries = New-Object System.Collections.Generic.List[string]
+    $physGws = New-Object System.Collections.Generic.List[string]
+    $physIps = New-Object System.Collections.Generic.List[string]
+    $tunIps = New-Object System.Collections.Generic.List[string]
+
+    try {
+        foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($ni.OperationalStatus -ne 'Up') { continue }
+            if (Test-IsTunInterface $ni) {
+                $activeTunNames.Add(([string]$ni.Name).Replace('|', '_'))
+                try {
+                    foreach ($ua in $ni.GetIPProperties().UnicastAddresses) {
+                        if ($ua.Address -and $ua.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                            $tunIps.Add($ua.Address.IPAddressToString)
+                        }
+                    }
+                } catch { }
+                continue
+            }
+            if ($ni.Description -match 'Loopback|WAN Miniport' -or $ni.NetworkInterfaceType -eq 'Loopback') { continue }
+            $hasV4 = $ni.Supports([System.Net.NetworkInformation.NetworkInterfaceComponent]::IPv4)
+            $hasV6 = $ni.Supports([System.Net.NetworkInformation.NetworkInterfaceComponent]::IPv6)
+            if (-not $hasV4 -and -not $hasV6) { continue }
+
+            $v4List = New-Object System.Collections.Generic.List[string]
+            $gwList = New-Object System.Collections.Generic.List[string]
+            try {
+                $ipProps = $ni.GetIPProperties()
+                foreach ($ua in $ipProps.UnicastAddresses) {
+                    if ($ua.Address -and $ua.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                        $ipS = $ua.Address.IPAddressToString
+                        if ($ipS -and $ipS -notlike '127.*' -and $ipS -notlike '169.254.*') {
+                            $v4List.Add($ipS)
+                            $physIps.Add($ipS)
+                        }
+                    }
+                }
+                foreach ($gw in $ipProps.GatewayAddresses) {
+                    if ($gw.Address -and $gw.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                        $gs = $gw.Address.IPAddressToString
+                        if ($gs -and $gs -ne '0.0.0.0') {
+                            $gwList.Add($gs)
+                            $physGws.Add($gs)
+                        }
+                    }
+                }
+            } catch { }
+            $v4Part = (@($v4List | Sort-Object -Unique)) -join ','
+            $gwPart = (@($gwList | Sort-Object -Unique)) -join ','
+            $physEntries.Add(([string]$ni.Id).Trim('{', '}').Replace('|', '_') + '=' + $v4Part + '@' + $gwPart)
+        }
+    } catch { }
+
+    $primaryGw = ''
+    if ($physGws.Count -gt 0) {
+        try {
+            $rtInfo = Parse-Ipv4RouteTableFast -RouteLines @(& route.exe PRINT -4 2>$null) `
+                -ActivePhysGws $physGws.ToArray() -ActivePhysIps $physIps.ToArray() -ActiveTunIps $tunIps.ToArray()
+            $primaryGw = [string]$rtInfo.PrimaryGateway
+        } catch { }
+    }
+
+    $netFp = 'gw=' + $primaryGw + ';nics=' + ((@($physEntries | Sort-Object -Unique)) -join ';')
+    $tunList = @($activeTunNames | Sort-Object -Unique)
+    $tunFp = $(if ($tunList.Count -gt 0) { '1:' + ($tunList -join ',') } else { '0' })
+
+    $cfgStamp = 'none'
+    $cfgP = Join-Path $V2rayNRoot 'binConfigs\config.json'
+    if ($cfgP -and (Test-Path -LiteralPath $cfgP)) {
+        try {
+            $ci = Get-Item -LiteralPath $cfgP -ErrorAction SilentlyContinue
+            if ($ci) { $cfgStamp = $ci.Length.ToString() + ':' + $ci.LastWriteTimeUtc.Ticks.ToString() }
+        } catch { }
+    }
+
+    $polStamp = 'none'
+    $polP = Join-Path $Root 'backup\guard-policy.json'
+    if (Test-Path -LiteralPath $polP) {
+        try {
+            $pi = Get-Item -LiteralPath $polP -ErrorAction SilentlyContinue
+            if ($pi) { $polStamp = $pi.Length.ToString() + ':' + $pi.LastWriteTimeUtc.Ticks.ToString() }
+        } catch { }
+    }
+
+    $protFlag = if (Test-Path -LiteralPath $protectedLockFile) { '1' } else { '0' }
+    $fullFp = 'tun=' + $tunFp + ';net={' + $netFp + '};cfg=' + $cfgStamp + ';pol=' + $polStamp + ';prot=' + $protFlag
+
+    return [pscustomobject]@{
+        NetFingerprint  = $netFp
+        FullFingerprint = $fullFp
+        TunUp           = ($tunList.Count -gt 0)
+        PrimaryGateway  = $primaryGw
+        PolicyStamp     = $polStamp
+        ProtFlag        = $protFlag
+    }
+}
+
+function Test-EventCoalesceState {
+    param(
+        [string]$MetaPath,
+        [string]$CurrentNetFp,
+        [string]$CurrentFullFp,
+        [int]$WindowSeconds = 4,
+        [DateTime]$NowUtc = [DateTime]::UtcNow
+    )
+
+    $shouldSkip = $false
+    $networkChanged = $false
+    $lastNetFp = ''
+
+    if (-not $MetaPath -or -not (Test-Path -LiteralPath $MetaPath)) {
+        return [pscustomobject]@{
+            ShouldSkip         = $false
+            NetworkChanged     = $false
+            LastNetFingerprint = ''
+        }
+    }
+
+    try {
+        $raw = [System.IO.File]::ReadAllText($MetaPath, [System.Text.Encoding]::UTF8).Trim()
+        $parts = $raw.Split('|')
+        if ($parts.Count -ge 3) {
+            [int64]$lastTicks = 0
+            if ([int64]::TryParse($parts[0], [ref]$lastTicks)) {
+                $lastNetFp = [string]$parts[1]
+                $lastFullFp = ($parts[2..($parts.Count - 1)] -join '|')
+                if ($lastNetFp -ne $CurrentNetFp) {
+                    $networkChanged = $true
+                }
+                $elapsedSec = ($NowUtc.Ticks - $lastTicks) / [double][TimeSpan]::TicksPerSecond
+                if (($lastFullFp -eq $CurrentFullFp) -and ($elapsedSec -ge 0.0) -and ($elapsedSec -le [double]$WindowSeconds)) {
+                    $shouldSkip = $true
+                }
+            }
+        }
+    } catch { }
+
+    return [pscustomobject]@{
+        ShouldSkip         = $shouldSkip
+        NetworkChanged     = $networkChanged
+        LastNetFingerprint = $lastNetFp
+    }
+}
+
+function Write-EventCoalesceState {
+    param(
+        [string]$MetaPath,
+        [string]$NetFp,
+        [string]$FullFp,
+        [DateTime]$NowUtc = [DateTime]::UtcNow
+    )
+    if (-not $MetaPath) { return }
+    try {
+        $dir = Split-Path -Parent $MetaPath
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        }
+        $payload = $NowUtc.Ticks.ToString() + '|' + $NetFp + '|' + $FullFp
+        [System.IO.File]::WriteAllText($MetaPath, $payload, (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
 }
 
 function Sync-NodeActiveHostRoutes {
@@ -827,66 +1098,135 @@ function Sync-NodeActiveHostRoutes {
     }
     if ($validIps.Count -eq 0 -and $validV6.Count -eq 0) { return }
 
-    # Zero-CIM precheck: read active physical IPv4 gateways (.NET) and live /32 routes (route.exe).
+    # Zero-CIM precheck: read active physical IPv4 gateways & IPs (.NET) and live routes (route.exe).
     # After a reboot, ActiveStore /32 routes vanish even while config.json & firewall rules are
-    # unchanged; after a Wi-Fi/hotspot switch, the next-hop gateway changes. Catch both without
-    # loading NetTCPIP CIM on healthy ticks.
+    # unchanged; after a Wi-Fi/hotspot switch, the lowest-metric primary gateway changes (or all
+    # physical gateways drop mid-switch). Catch every case without loading NetTCPIP CIM on healthy ticks.
     $activePhysGws = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $activePhysIps = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $activeTunIps = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($ni in @(Get-ActivePhysicalNicsFast)) {
         try {
-            foreach ($gw in $ni.GetIPProperties().GatewayAddresses) {
+            $ipProps = $ni.GetIPProperties()
+            foreach ($gw in $ipProps.GatewayAddresses) {
                 if ($gw.Address -and $gw.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
                     $gs = $gw.Address.IPAddressToString
                     if ($gs -and $gs -ne '0.0.0.0') { [void]$activePhysGws.Add($gs) }
                 }
             }
+            foreach ($ua in $ipProps.UnicastAddresses) {
+                if ($ua.Address -and $ua.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                    $ps = $ua.Address.IPAddressToString
+                    if ($ps -and $ps -notlike '127.*' -and $ps -notlike '169.254.*') { [void]$activePhysIps.Add($ps) }
+                }
+            }
         }
         catch { }
     }
-    if ($activePhysGws.Count -eq 0) { return }
+    try {
+        foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($ni.OperationalStatus -ne 'Up' -or -not (Test-IsTunInterface $ni)) { continue }
+            foreach ($ua in $ni.GetIPProperties().UnicastAddresses) {
+                if ($ua.Address -and $ua.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                    [void]$activeTunIps.Add($ua.Address.IPAddressToString)
+                }
+            }
+        }
+    } catch { }
+
+    $routeInfo = $null
+    try {
+        $routeInfo = Parse-Ipv4RouteTableFast -RouteLines @(& route.exe PRINT -4 2>$null) `
+            -ActivePhysGws @($activePhysGws) -ActivePhysIps @($activePhysIps) -ActiveTunIps @($activeTunIps)
+    } catch { }
+
+    # When all physical gateways drop (mid-hotspot switch / Wi-Fi disconnect), prune any lingering
+    # /32 or /128 host routes pointing at dead gateways so the next uplink does not inherit a blackhole.
+    if ($activePhysGws.Count -eq 0) {
+        try {
+            $dropIps = New-Object System.Collections.Generic.List[string]
+            foreach ($ip in $validIps) { if (-not $dropIps.Contains($ip)) { $dropIps.Add($ip) } }
+            foreach ($v6 in $validV6) { if (-not $dropIps.Contains($v6)) { $dropIps.Add($v6) } }
+            if (Test-Path -LiteralPath $nodeRoutesMeta) {
+                $oldNr = [System.IO.File]::ReadAllText($nodeRoutesMeta, [System.Text.Encoding]::UTF8).Trim()
+                if ($oldNr) {
+                    foreach ($tok in $oldNr.Split(',')) {
+                        if ($tok -and -not $dropIps.Contains($tok)) { $dropIps.Add($tok) }
+                    }
+                }
+            }
+            $needClearV4 = $false
+            foreach ($dip in $dropIps) {
+                if ($dip -match '^\d{1,3}(\.\d{1,3}){3}$') {
+                    if ($null -eq $routeInfo -or $routeInfo.LiveHostGateways.ContainsKey($dip)) {
+                        $needClearV4 = $true
+                        break
+                    }
+                }
+            }
+            if ($needClearV4 -or $validV6.Count -gt 0) {
+                $clearedAny = $false
+                foreach ($dip in $dropIps) {
+                    if ($dip -match '^\d{1,3}(\.\d{1,3}){3}$') {
+                        $curA = @(Get-NetRoute -DestinationPrefix ($dip + '/32') -PolicyStore ActiveStore -ErrorAction SilentlyContinue)
+                        if ($curA.Count -gt 0) {
+                            $curA | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+                            $clearedAny = $true
+                        }
+                        Remove-NetRoute -DestinationPrefix ($dip + '/32') -PolicyStore PersistentStore -Confirm:$false -ErrorAction SilentlyContinue
+                    }
+                    elseif ((Get-Command Test-GuardPublicNodeIpv6 -ErrorAction SilentlyContinue) -and (Test-GuardPublicNodeIpv6 -IpStr $dip)) {
+                        $curA6 = @(Get-NetRoute -DestinationPrefix ($dip + '/128') -PolicyStore ActiveStore -ErrorAction SilentlyContinue)
+                        if ($curA6.Count -gt 0) {
+                            $curA6 | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+                            $clearedAny = $true
+                        }
+                        Remove-NetRoute -DestinationPrefix ($dip + '/128') -PolicyStore PersistentStore -Confirm:$false -ErrorAction SilentlyContinue
+                    }
+                }
+                if (Test-Path -LiteralPath $nodeRoutesMeta) {
+                    [System.IO.File]::WriteAllText($nodeRoutesMeta, '', (New-Object System.Text.UTF8Encoding($false)))
+                }
+                if ($clearedAny) {
+                    $script:repairedItems += 'node-route-cleared(no-gateway)'
+                    Say '    cleared stale node host routes (no active physical gateway)'
+                }
+            }
+        } catch { }
+        return
+    }
 
     $metaMatched = $false
     if (Test-Path -LiteralPath $nodeRoutesMeta) {
         try {
             $nrMetaRaw = [System.IO.File]::ReadAllText($nodeRoutesMeta, [System.Text.Encoding]::UTF8).Trim()
             $nrMetaIps = @($nrMetaRaw.Split(',') | Where-Object { $_ } | Sort-Object -Unique) -join ','
-            $wantSorted = (@($validIps | Sort-Object -Unique)) -join ','
+            $wantSorted = (@(@($validIps) + @($validV6) | Sort-Object -Unique)) -join ','
             if ($nrMetaIps -eq $wantSorted) { $metaMatched = $true }
         }
         catch { }
     }
 
-    if ($metaMatched) {
-        try {
-            $liveHostGw = @{}
-            foreach ($rl in @(& route.exe PRINT -4 2>$null)) {
-                if ([string]$rl -match '^\s*(\d+\.\d+\.\d+\.\d+)\s+255\.255\.255\.255\s+(\d+\.\d+\.\d+\.\d+)\s+') {
-                    $dst = $matches[1]
-                    $nh = $matches[2]
-                    if (-not $liveHostGw.ContainsKey($dst)) { $liveHostGw[$dst] = New-Object System.Collections.Generic.List[string] }
-                    $liveHostGw[$dst].Add($nh)
-                }
+    if ($metaMatched -and $routeInfo -and $routeInfo.PrimaryGateway -and $validV6.Count -eq 0) {
+        $primaryGw = [string]$routeInfo.PrimaryGateway
+        $liveHostGw = $routeInfo.LiveHostGateways
+        $allLiveOk = $true
+        foreach ($nip in $validIps) {
+            if (-not $liveHostGw.ContainsKey($nip)) { $allLiveOk = $false; break }
+            if ($liveHostGw[$nip].Count -ne 1 -or $liveHostGw[$nip][0] -ne $primaryGw) {
+                $allLiveOk = $false
+                break
             }
-            $allLiveOk = $true
-            foreach ($nip in $validIps) {
-                if (-not $liveHostGw.ContainsKey($nip)) { $allLiveOk = $false; break }
-                $gwHit = $false
-                foreach ($lgw in $liveHostGw[$nip]) {
-                    if ($activePhysGws.Contains($lgw)) { $gwHit = $true; break }
-                }
-                if (-not $gwHit) { $allLiveOk = $false; break }
-            }
-            if ($allLiveOk -and $validV6.Count -eq 0) { return }
         }
-        catch { }
+        if ($allLiveOk) { return }
     }
 
     # Ensure /32 physical host route for proxy node IPs (ActiveStore only - never PersistentStore)
     try {
         $staleRouteIps = @()
         if (Test-Path -LiteralPath $nodeMeta) {
-            $oldMetaRaw = Get-Content -LiteralPath $nodeMeta -Raw -ErrorAction SilentlyContinue
-            if ($oldMetaRaw -match '\|([\d\.,]+)\|') {
+            $oldMetaRaw = [System.IO.File]::ReadAllText($nodeMeta, [System.Text.Encoding]::UTF8)
+            if ($oldMetaRaw -match '\|([\d\.,a-fA-F:]+)\|') {
                 $staleRouteIps += @($Matches[1].Split(','))
             }
         }
@@ -927,9 +1267,18 @@ function Sync-NodeActiveHostRoutes {
                     New-NetRoute -DestinationPrefix ($nodeIp + '/32') -InterfaceAlias $physRoute.InterfaceAlias -NextHop $physRoute.NextHop -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null
                     $changedRoutes = $true
                 }
-                elseif ($curHostRoute[0].NextHop -ne $physRoute.NextHop -or $curHostRoute[0].InterfaceAlias -ne $physRoute.InterfaceAlias -or $curHostRoute[0].RouteMetric -ne 1) {
+                elseif ($curHostRoute.Count -ne 1 -or $curHostRoute[0].NextHop -ne $physRoute.NextHop -or $curHostRoute[0].InterfaceAlias -ne $physRoute.InterfaceAlias -or $curHostRoute[0].RouteMetric -ne 1) {
                     Remove-NetRoute -DestinationPrefix ($nodeIp + '/32') -PolicyStore ActiveStore -Confirm:$false -ErrorAction SilentlyContinue
                     New-NetRoute -DestinationPrefix ($nodeIp + '/32') -InterfaceAlias $physRoute.InterfaceAlias -NextHop $physRoute.NextHop -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null
+                    $changedRoutes = $true
+                }
+            }
+        }
+        elseif ($validIps.Count -gt 0) {
+            foreach ($nodeIp in $validIps) {
+                $curDead = @(Get-NetRoute -DestinationPrefix ($nodeIp + '/32') -PolicyStore ActiveStore -ErrorAction SilentlyContinue)
+                if ($curDead.Count -gt 0) {
+                    $curDead | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
                     $changedRoutes = $true
                 }
             }
@@ -947,9 +1296,18 @@ function Sync-NodeActiveHostRoutes {
                         New-NetRoute -DestinationPrefix ($nodeV6 + '/128') -InterfaceAlias $physRouteV6.InterfaceAlias -NextHop $physRouteV6.NextHop -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null
                         $changedRoutes = $true
                     }
-                    elseif ($curV6[0].NextHop -ne $physRouteV6.NextHop -or $curV6[0].InterfaceAlias -ne $physRouteV6.InterfaceAlias -or $curV6[0].RouteMetric -ne 1) {
+                    elseif ($curV6.Count -ne 1 -or $curV6[0].NextHop -ne $physRouteV6.NextHop -or $curV6[0].InterfaceAlias -ne $physRouteV6.InterfaceAlias -or $curV6[0].RouteMetric -ne 1) {
                         Remove-NetRoute -DestinationPrefix ($nodeV6 + '/128') -PolicyStore ActiveStore -Confirm:$false -ErrorAction SilentlyContinue
                         New-NetRoute -DestinationPrefix ($nodeV6 + '/128') -InterfaceAlias $physRouteV6.InterfaceAlias -NextHop $physRouteV6.NextHop -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null
+                        $changedRoutes = $true
+                    }
+                }
+            }
+            else {
+                foreach ($nodeV6 in $validV6) {
+                    $curDeadV6 = @(Get-NetRoute -DestinationPrefix ($nodeV6 + '/128') -PolicyStore ActiveStore -ErrorAction SilentlyContinue)
+                    if ($curDeadV6.Count -gt 0) {
+                        $curDeadV6 | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
                         $changedRoutes = $true
                     }
                 }
@@ -995,7 +1353,10 @@ function Remove-RedundantActiveCoreRules {
 }
 
 function Sync-NodeRuleFast {
-    param([pscustomobject]$Analysis)
+    param(
+        [pscustomobject]$Analysis,
+        [switch]$ForceDomainRefresh
+    )
     if ($DisableAutoNodeSync) { return }
 
     $cfgPath = Join-Path $V2rayNRoot 'binConfigs\config.json'
@@ -1012,15 +1373,15 @@ function Sync-NodeRuleFast {
     $udpActive = ($udpExists -and $Analysis.States['AI-Guard-Allow-Node-UDP'])
 
     # Fast path (<0.3 ms, 0 CIM): config.json unchanged AND live firewall rule still matches cached node + core metadata
-    # (Skip fast hit if domain-based node cache is older than 15 minutes so CDN/DDNS IP rotations refresh.)
+    # (Skip fast hit if domain-based node cache is older than 15 minutes OR the physical uplink changed so CDN/ISP-routed edges refresh immediately.)
     if ($tcpActive -and $rawTcp -and (Test-Path -LiteralPath $nodeMeta)) {
         try {
             $metaItem = Get-Item -LiteralPath $nodeMeta -ErrorAction SilentlyContinue
-            $cached = (Get-Content -LiteralPath $nodeMeta -Raw -Encoding UTF8).Trim()
+            $cached = [System.IO.File]::ReadAllText($nodeMeta, [System.Text.Encoding]::UTF8).Trim()
             if ($cached.StartsWith($stampPrefix)) {
                 $parts = $cached.Split('|')
                 $hasDomain = ($parts.Count -ge 6 -and $parts[5] -eq 'domain')
-                $domainStale = ($hasDomain -and $metaItem -and (([DateTime]::UtcNow - $metaItem.LastWriteTimeUtc).TotalMinutes -ge 15))
+                $domainStale = ($hasDomain -and ($ForceDomainRefresh -or ($metaItem -and (([DateTime]::UtcNow - $metaItem.LastWriteTimeUtc).TotalMinutes -ge 15))))
                 if (-not $domainStale -and $parts.Count -ge 4) {
                     $wantIps = @($parts[1].Split(',') | Where-Object { $_ })
                     $wantTcp = @($parts[2].Split(',') | Where-Object { $_ })
@@ -1243,7 +1604,7 @@ function Sync-NodeRuleFast {
         New-Item -ItemType Directory -Path (Split-Path $nodeMeta) -Force | Out-Null
         $domainTag = if ($usedDomain) { '|domain' } else { '|ip' }
         $metaLine = $stampPrefix + ($ips -join ',') + '|' + ($tcpPorts -join ',') + '|' + ($udpPorts -join ',') + '|' + $coreExe + $domainTag
-        Set-Content -LiteralPath $nodeMeta -Value $metaLine -Encoding ASCII
+        [System.IO.File]::WriteAllText($nodeMeta, $metaLine, (New-Object System.Text.UTF8Encoding($false)))
     }
     catch { }
     # node sync creates / removes companion rules, so an index built before this call
@@ -1541,7 +1902,7 @@ function Register-ZeroResidentEventTask([string]$ModeScriptPath, [string]$ExtraF
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>AI-Net-Guard v5.9.8 zero-resident network &amp; sleep-resume event handler (wakes on TUN/NIC connect/disconnect, boot, and standby resume; 0 MB idle RAM).</Description>
+    <Description>AI-Net-Guard v5.9.9 zero-resident network &amp; sleep-resume event handler (wakes on TUN/NIC connect/disconnect, boot, and standby resume; 0 MB idle RAM).</Description>
   </RegistrationInfo>
   <Triggers>
     <BootTrigger>
@@ -1779,7 +2140,7 @@ function Show-Status {
     else { 'stopped' }
 
     Write-Host ''
-    Write-Host '=== AI-Net-Guard v5.9.8 Status (read-only) ===' -ForegroundColor Cyan
+    Write-Host '=== AI-Net-Guard v5.9.9 Status (read-only) ===' -ForegroundColor Cyan
     Write-Host ('TUN : ' + $tunLabel + '   core : ' + $coreLabel)
     if (Test-Path -LiteralPath $protectedLockFile) {
         Write-Host '  Protected lock    : ACTIVE (backup\protected-lock.flag - Auto tasks keep CN direct disabled)' -ForegroundColor Yellow
@@ -2005,7 +2366,7 @@ function Show-Status {
 }
 
 function Invoke-UpgradeV54 {
-    Say '[+] upgrading live installation in-place to AI-Net-Guard v5.9.8 (zero-resident + multi-core + SMHNR-off + sleep-resume)...'
+    Say '[+] upgrading live installation in-place to AI-Net-Guard v5.9.9 (zero-resident + multi-core + SMHNR-off + sleep-resume)...'
 
     # 1. Backfill new rollback fields into existing DNS baseline JSON without altering original values
     $bf = Join-Path $Root 'backup\baseline.json'
@@ -2175,19 +2536,36 @@ try {
             Invoke-UpgradeV54
         }
 
+        $script:PhysicalNetworkChanged = $false
+        $script:PreEventFp = $null
+        $script:CoalesceInfo = $null
         if ($OnNetworkEvent) {
-            # Brief settle so Wintun interface bring-up finishes reaching OperationalStatus=Up
-            Start-Sleep -Milliseconds 350
+            $script:PreEventFp = Get-NetworkEventFingerprint
+            $script:CoalesceInfo = Test-EventCoalesceState -MetaPath $eventCoalesceFile `
+                -CurrentNetFp $script:PreEventFp.NetFingerprint `
+                -CurrentFullFp $script:PreEventFp.FullFingerprint `
+                -WindowSeconds 4
+            $script:PhysicalNetworkChanged = [bool]$script:CoalesceInfo.NetworkChanged
+            if ((-not $Upgrade) -and ($Mode -eq 'Auto') -and $script:CoalesceInfo.ShouldSkip) {
+                Say '[+] network event coalesced (identical state already verified within 4s)'
+                $handledEarly = $true
+            }
+            else {
+                # Brief settle so Wintun interface bring-up finishes reaching OperationalStatus=Up
+                Start-Sleep -Milliseconds 350
+            }
         }
 
-        # ---------------------------------------------------------------- geo refresh (fast timestamp check)
-        $geoFile = Join-Path $V2rayNRoot 'bin\geoip-only-cn-private.dat'
-        if (-not (Test-Path -LiteralPath $geoFile)) { $geoFile = Join-Path $V2rayNRoot 'bin\geoip.dat' }
-        $refresher = if (Test-Path (Join-Path (Join-Path $Root 'scripts') '11-geo-cn.ps1')) { Join-Path (Join-Path $Root 'scripts') '11-geo-cn.ps1' } else { Join-Path $Root '11-geo-cn.ps1' }
-        if ((Test-Path -LiteralPath $refresher) -and
-            ((-not (Test-Path -LiteralPath $cnList)) -or ((Test-Path -LiteralPath $geoFile) -and ((Get-Item -LiteralPath $geoFile).LastWriteTimeUtc -gt (Get-Item -LiteralPath $cnList).LastWriteTimeUtc)))) {
-            try { & $refresher -Root $Root -V2rayNRoot $V2rayNRoot -GeoFile $geoFile -OutFile $cnList -Quiet }
-            catch { Say ('    CN list refresh failed (keeping old list): ' + $_.Exception.Message) }
+        if (-not $handledEarly) {
+            # ---------------------------------------------------------------- geo refresh (fast timestamp check)
+            $geoFile = Join-Path $V2rayNRoot 'bin\geoip-only-cn-private.dat'
+            if (-not (Test-Path -LiteralPath $geoFile)) { $geoFile = Join-Path $V2rayNRoot 'bin\geoip.dat' }
+            $refresher = if (Test-Path (Join-Path (Join-Path $Root 'scripts') '11-geo-cn.ps1')) { Join-Path (Join-Path $Root 'scripts') '11-geo-cn.ps1' } else { Join-Path $Root '11-geo-cn.ps1' }
+            if ((Test-Path -LiteralPath $refresher) -and
+                ((-not (Test-Path -LiteralPath $cnList)) -or ((Test-Path -LiteralPath $geoFile) -and ((Get-Item -LiteralPath $geoFile).LastWriteTimeUtc -gt (Get-Item -LiteralPath $cnList).LastWriteTimeUtc)))) {
+                try { & $refresher -Root $Root -V2rayNRoot $V2rayNRoot -GeoFile $geoFile -OutFile $cnList -Quiet }
+                catch { Say ('    CN list refresh failed (keeping old list): ' + $_.Exception.Message) }
+            }
         }
     }
 
@@ -2243,29 +2621,56 @@ function Test-ShieldDriftFast($Analysis, $PhysNics) {
         }
     }
 
-    # tunnel core tags: live process first, otherwise the path the guard's own Allow rules
-    # already recorded (the core is stopped while v2rayN is closed, and the rules must
-    # still match it when it comes back)
-    $coreTags = @()
+    # tunnel core tags: union of live processes, guard Allow rules pointing to existing binaries,
+    # and installed core executables under V2rayNRoot\bin (matching 15-webrtc-browser-shield.ps1
+    # so standby cores never trigger an endless false-drift loop while one core is running).
+    $coreTagSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $binRoots = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($V2rayNRoot) {
+        $v2Bin = Join-Path $V2rayNRoot 'bin'
+        if (Test-Path -LiteralPath $v2Bin) { [void]$binRoots.Add($v2Bin) }
+    }
     foreach ($pn in @('xray', 'sing-box', 'mihomo', 'mihomo-windows-amd64-v1')) {
-        if (@(Get-Process -Name $pn -ErrorAction SilentlyContinue).Count -gt 0) {
-            if ($coreTags -notcontains $pn) { $coreTags += $pn }
+        foreach ($pr in @(Get-Process -Name $pn -ErrorAction SilentlyContinue)) {
+            [void]$coreTagSet.Add($pn)
+            try {
+                if ($pr.Path) {
+                    $pDir = Split-Path -Parent $pr.Path
+                    $gpDir = if ($pDir) { Split-Path -Parent $pDir } else { '' }
+                    if ($gpDir -and ((Split-Path -Leaf $gpDir) -ieq 'bin') -and (Test-Path -LiteralPath $gpDir)) {
+                        [void]$binRoots.Add($gpDir)
+                    }
+                }
+            } catch { }
         }
     }
-    if ($coreTags.Count -eq 0) {
-        foreach ($k in @('AI-Guard-Allow-Node-TCP', 'AI-Guard-Allow-Core-Xray-TCP', 'AI-Guard-Allow-Core-SingBox-TCP',
-                'AI-Guard-Allow-Core-mihomo-TCP', 'AI-Guard-Allow-Core-mihomo-windows-amd64-v1-TCP')) {
-            if (-not $raw.ContainsKey($k)) { continue }
-            $s = [string]$raw[$k]
-            if ($s -match '(?i)(^|\|)App=([^|]*?(?:xray|sing-box|mihomo)[^|]*?\.exe)') {
-                $t = [System.IO.Path]::GetFileNameWithoutExtension($Matches[2])
-                if ($t -and ($coreTags -notcontains $t)) { $coreTags += $t }
+    foreach ($k in @($raw.Keys)) {
+        if ($k -notmatch '^AI-Guard-Allow-(?:Node-TCP|Core-.+-(?:TCP|UDP))$') { continue }
+        $s = [string]$raw[$k]
+        if ($s -match '(?i)(^|\|)App=([^|]*?(?:xray|sing-box|mihomo)[^|]*?\.exe)') {
+            $appPath = $Matches[2]
+            if ($appPath -and (Test-Path -LiteralPath $appPath)) {
+                $t = [System.IO.Path]::GetFileNameWithoutExtension($appPath)
+                if ($t) { [void]$coreTagSet.Add($t) }
+                $pDir = Split-Path -Parent $appPath
+                $gpDir = if ($pDir) { Split-Path -Parent $pDir } else { '' }
+                if ($gpDir -and ((Split-Path -Leaf $gpDir) -ieq 'bin') -and (Test-Path -LiteralPath $gpDir)) {
+                    [void]$binRoots.Add($gpDir)
+                }
             }
         }
     }
-    if ($coreTags.Count -eq 0) { return $true }
+    foreach ($br in @($binRoots)) {
+        try {
+            foreach ($f in @(Get-ChildItem -LiteralPath $br -Recurse -Include 'xray.exe', 'sing-box.exe', 'mihomo.exe', 'mihomo-windows-amd64-v1.exe' -File -ErrorAction SilentlyContinue)) {
+                $t = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
+                if ($t) { [void]$coreTagSet.Add($t) }
+            }
+        } catch { }
+    }
+    if ($coreTagSet.Count -eq 0) { return $true }
 
-    foreach ($t in $coreTags) {
+    foreach ($t in @($coreTagSet)) {
         foreach ($proto in @('UDP', 'TCP')) {
             $n = 'AI-Guard-Block-WebRTC-' + $t + '-CoreSTUN-' + $proto
             if (-not $raw.ContainsKey($n)) { return $true }
@@ -2282,10 +2687,10 @@ function Test-ShieldDriftFast($Analysis, $PhysNics) {
         }
     }
 
-    # a CoreSTUN rule for a core that no longer exists has to be swept away
+    # a CoreSTUN rule for a core that is no longer installed or running has to be swept away
     foreach ($k in @($raw.Keys)) {
         if ($k -notmatch '^AI-Guard-Block-WebRTC-(.+)-CoreSTUN-(?:UDP|TCP)$') { continue }
-        if ($coreTags -notcontains $Matches[1]) { return $true }
+        if (-not $coreTagSet.Contains($Matches[1])) { return $true }
     }
 
     return $false
@@ -2312,7 +2717,7 @@ function Sync-ForeignPhysicalBlockIfNeeded {
             $nodeIpsMeta = @()
             if (Test-Path -LiteralPath $nodeMeta) {
                 try {
-                    $nmRaw = (Get-Content -LiteralPath $nodeMeta -Raw -Encoding ASCII -ErrorAction SilentlyContinue).Trim()
+                    $nmRaw = [System.IO.File]::ReadAllText($nodeMeta, [System.Text.Encoding]::UTF8).Trim()
                     $nmParts = $nmRaw.Split('|')
                     if ($nmParts.Count -ge 2 -and $nmParts[1]) {
                         $nodeIpsMeta = @($nmParts[1].Split(',') | Where-Object { $_ -and ($_ -match '^\d{1,3}(\.\d{1,3}){3}$') } | Sort-Object -Unique)
@@ -2461,12 +2866,17 @@ function Ensure-Guard {
         $qRead = Read-GuardQuarantineList -Path $quarantineFile
         $qList = New-Object System.Collections.Generic.List[object]
         $existingKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $qChanged = [bool]$qRead.NeedsRewrite
         foreach ($qItem in @($qRead.Items)) {
-            if ($qItem -and $qItem.Name -and $existingKeys.Add([string]$qItem.Name)) {
+            if (-not $qItem -or -not $qItem.Name) { continue }
+            if (([string]$qItem.Name) -in @('AI-Guard-Allow-DHCPv6', 'AI-Guard-Allow-NDP')) {
+                $qChanged = $true
+                continue
+            }
+            if ($existingKeys.Add([string]$qItem.Name)) {
                 $qList.Add($qItem)
             }
         }
-        $qChanged = [bool]$qRead.NeedsRewrite
         $qDisabled = 0
         foreach ($rog in $analysis.RogueOutboundAllows) {
             if ($existingKeys.Add([string]$rog.Key)) {
@@ -2493,7 +2903,7 @@ function Ensure-Guard {
     }
 
     # 3c. hands-free multi-core automatic node sync (<0.3 ms 0-CIM fast path when config.json is unchanged)
-    Sync-NodeRuleFast -Analysis $analysis
+    Sync-NodeRuleFast -Analysis $analysis -ForceDomainRefresh:$script:PhysicalNetworkChanged
 
     # 3d. multi-core dynamic TUN interface rule (e.g. singbox_tun / mihomo_tun / xray_tun)
     # Also enforce TUN-only LocalAddress scope AND explicit AI-Guard-Block-PhysicalIP-On-TUN
@@ -2532,8 +2942,12 @@ function Ensure-Guard {
     $physCidrsForTunBlock = @(Get-PhysicalEgressCidrsFast $physNicsForTunBlock)
     if ($physCidrsForTunBlock.Count -eq 0) { $physCidrsForTunBlock = @($physIpsForTunBlock.ToArray()) }
 
-    $needMainScope = ($rawMainTun -and ($rawMainTun -notmatch '(^|\|)LA4='))
-    $needAltScope = ($rawAltTun -and ($rawAltTun -notmatch '(^|\|)LA4='))
+    $expectedTunLocalAddrs = $null
+    if ($rawMainTun -or $rawAltTun) {
+        $expectedTunLocalAddrs = Get-TunAllowedLocalAddressesFast
+    }
+    $needMainScope = ($rawMainTun -and (Test-TunLocalAddressDrift -RawRule $rawMainTun -ExpectedAddrs $expectedTunLocalAddrs -PhysicalIps $physIpsForTunBlock.ToArray()))
+    $needAltScope = ($rawAltTun -and (Test-TunLocalAddressDrift -RawRule $rawAltTun -ExpectedAddrs $expectedTunLocalAddrs -PhysicalIps $physIpsForTunBlock.ToArray()))
     $needTunAdd = $false
     $needTunPrune = $false
     $needBlkPhysTun = ($activeTunObjs.Count -gt 0 -and $physCidrsForTunBlock.Count -gt 0 -and (-not $blkPhysTunActive -or -not $rawBlkPhysTun))
@@ -2563,7 +2977,7 @@ function Ensure-Guard {
     }
 
     if ($needMainScope -or $needAltScope -or $needTunAdd -or $needTunPrune -or $needBlkPhysTun) {
-        $tunLocalAddrs = Get-TunAllowedLocalAddressesFast
+        $tunLocalAddrs = if ($expectedTunLocalAddrs) { $expectedTunLocalAddrs } else { Get-TunAllowedLocalAddressesFast }
         $mainTunRule = Get-GuardRule 'AI-Guard-Allow-TUN'
         $altRule = Get-GuardRule 'AI-Guard-Allow-TUN-Alt'
         [string[]]$activeTunNamesNow = @(Get-ActiveTunNamesFast | Where-Object { $_ })
@@ -2795,6 +3209,21 @@ function Ensure-Guard {
         Disable-NetFirewallRule -DisplayName 'AI-Guard-Allow-NCSI' -ErrorAction SilentlyContinue
         Disable-NetFirewallRule -Name 'AI-Guard-Allow-NCSI' -ErrorAction SilentlyContinue
         $script:repairedItems += 'AI-Guard-Allow-NCSI-disabled(policy)'
+    }
+    foreach ($v6BootRule in @('AI-Guard-Allow-DHCPv6', 'AI-Guard-Allow-NDP')) {
+        if ($guardPolicy.DisablePhysicalIpv6) {
+            if ($ruleStates.ContainsKey($v6BootRule) -and $ruleStates[$v6BootRule]) {
+                Disable-NetFirewallRule -DisplayName $v6BootRule -ErrorAction SilentlyContinue
+                Disable-NetFirewallRule -Name $v6BootRule -ErrorAction SilentlyContinue
+                $script:repairedItems += ($v6BootRule + '-disabled(policy)')
+                Say ('    enforced policy: ' + $v6BootRule + ' disabled (DisablePhysicalIpv6=true)')
+            }
+        }
+        elseif ($ruleStates.ContainsKey($v6BootRule) -and (-not $ruleStates[$v6BootRule])) {
+            Enable-NetFirewallRule -DisplayName $v6BootRule -ErrorAction SilentlyContinue
+            Enable-NetFirewallRule -Name $v6BootRule -ErrorAction SilentlyContinue
+            $script:repairedItems += ($v6BootRule + '-enabled')
+        }
     }
 
     # 6. pure .NET DNS & IPv6 fast check (<2 ms; loads DnsClient/NetAdapter CIM ONLY if drifted)
@@ -3046,7 +3475,9 @@ function Ensure-Guard {
                 try {
                     # child process: the shield ends with 'exit', which would abort this
                     # script if invoked in-process via & (exit kills the calling runspace).
-                    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $shieldScript -Apply -Quiet | Out-Null
+                    $shieldArgs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $shieldScript, '-Apply', '-Quiet', '-Root', $Root)
+                    if ($V2rayNRoot) { $shieldArgs += @('-V2rayNRoot', $V2rayNRoot) }
+                    & powershell.exe @shieldArgs | Out-Null
                 }
                 catch { }
             }
@@ -3188,7 +3619,18 @@ if (-not $handledEarly) {
             }
         }
 
-        $sig = Ensure-Guard
+    $ensuredFp = Get-NetworkEventFingerprint
+    if (-not $script:CoalesceInfo) {
+        $script:CoalesceInfo = Test-EventCoalesceState -MetaPath $eventCoalesceFile `
+            -CurrentNetFp $ensuredFp.NetFingerprint `
+            -CurrentFullFp $ensuredFp.FullFingerprint `
+            -WindowSeconds 4
+    }
+    if ($script:CoalesceInfo -and $script:CoalesceInfo.LastNetFingerprint -and ($ensuredFp.NetFingerprint -ne $script:CoalesceInfo.LastNetFingerprint)) {
+        $script:PhysicalNetworkChanged = $true
+    }
+
+    $sig = Ensure-Guard
         if (-not $sig) {
             Say '[+] PROTECTED: CN prefix list missing/invalid (fail closed)'
             Set-NetFirewallProfile -Profile Domain, Private, Public -DefaultOutboundAction Block -Enabled True
@@ -3201,10 +3643,13 @@ if (-not $handledEarly) {
             if ($OnNetworkEvent) {
                 # Race-free +800 ms late settle:
                 #   1) catches late Wintun bring-up when Event 10001/10000 arrived mid-transition
-                #   2) unconditionally checks if config.json changed late during fast node-switch (<0.3 ms)
-                #   3) unconditionally checks if v2rayN finished exiting ~500 ms after TUN teardown (<0.5 ms)
+                #   2) catches physical NIC/DHCP/gateway transitions that finished during settle
+                #   3) unconditionally checks if config.json changed late during fast node-switch (<0.3 ms)
+                #   4) unconditionally checks if v2rayN finished exiting ~500 ms after TUN teardown (<0.5 ms)
                 Start-Sleep -Milliseconds 800
-                $tunLate = Test-TunUp
+                $lateFp = Get-NetworkEventFingerprint
+                $netLateChanged = ($lateFp.NetFingerprint -ne $ensuredFp.NetFingerprint)
+                $tunLate = [bool]$lateFp.TunUp
                 $tunFlipped = ($tunLate -ne $tunUp)
                 if ($tunFlipped) {
                     $tunUp = $tunLate
@@ -3217,48 +3662,69 @@ if (-not $handledEarly) {
                     }
                 }
 
-                if (-not $DisableAutoNodeSync) {
-                    $cfgLatePath = Join-Path $V2rayNRoot 'binConfigs\config.json'
-                    $cfgLateItem = Get-Item -LiteralPath $cfgLatePath -ErrorAction SilentlyContinue
-                    if ($cfgLateItem) {
-                        $lateStamp = ($cfgLateItem.Length.ToString() + ':' + $cfgLateItem.LastWriteTimeUtc.Ticks.ToString() + '|')
-                        if ($tunFlipped -or -not (Test-NodeMetaFastHit -StampPrefix $lateStamp)) {
-                            $lateAnalysis = Get-FirewallRuleAnalysis
-                            Sync-NodeRuleFast -Analysis $lateAnalysis
-                            Sync-ForeignPhysicalBlockIfNeeded -RuleStates $lateAnalysis.States
+                if ($netLateChanged) {
+                    $script:PhysicalNetworkChanged = $true
+                    Reset-RuleCache
+                    $sigLate = Ensure-Guard
+                    if ($sigLate) { $sig = $sigLate }
+                    $ensuredFp = $lateFp
+                    $tunUp = [bool]$lateFp.TunUp
+                }
+                else {
+                    $lateConfigSynced = $false
+                    if (-not $DisableAutoNodeSync) {
+                        $cfgLatePath = Join-Path $V2rayNRoot 'binConfigs\config.json'
+                        $cfgLateItem = Get-Item -LiteralPath $cfgLatePath -ErrorAction SilentlyContinue
+                        if ($cfgLateItem) {
+                            $lateStamp = ($cfgLateItem.Length.ToString() + ':' + $cfgLateItem.LastWriteTimeUtc.Ticks.ToString() + '|')
+                            if ($tunFlipped -or -not (Test-NodeMetaFastHit -StampPrefix $lateStamp)) {
+                                $lateAnalysis = Get-FirewallRuleAnalysis
+                                Sync-NodeRuleFast -Analysis $lateAnalysis -ForceDomainRefresh:$tunFlipped
+                                Sync-ForeignPhysicalBlockIfNeeded -RuleStates $lateAnalysis.States
+                                $lateConfigSynced = $true
+                            }
                         }
                     }
-                }
 
-                if ($tunFlipped) {
-                    $tunLocalAddrsLate = Get-TunAllowedLocalAddressesFast
-                    $mainTunRuleLate = Get-GuardRule 'AI-Guard-Allow-TUN'
-                    $altRuleLate = Get-GuardRule 'AI-Guard-Allow-TUN-Alt'
-                    foreach ($activeTun in @(Get-ActiveTunNamesFast)) {
-                        if (Test-FirewallRuleHasTun $mainTunRuleLate $activeTun) { continue }
-                        if (Test-FirewallRuleHasTun $altRuleLate $activeTun) { continue }
-                        try {
-                            if ($altRuleLate) {
-                                $curAliasesLate = @(Get-GuardRuleFilter ([string]$altRuleLate.Name) 'Interface' | Where-Object { $_ -and $_ -ne 'Any' -and $_ -ne '0' })
-                                $mergedAliasesLate = @($curAliasesLate + @($activeTun) | Select-Object -Unique)
-                                Set-NetFirewallRule -InputObject $altRuleLate -InterfaceAlias $mergedAliasesLate -LocalAddress $tunLocalAddrsLate -Enabled True -ErrorAction Stop
-                                Reset-RuleCache
-                                $script:repairedItems += ('TUN-Alt(' + $activeTun + ')')
+                    if ($tunFlipped) {
+                        $tunLocalAddrsLate = Get-TunAllowedLocalAddressesFast
+                        $mainTunRuleLate = Get-GuardRule 'AI-Guard-Allow-TUN'
+                        $altRuleLate = Get-GuardRule 'AI-Guard-Allow-TUN-Alt'
+                        foreach ($activeTun in @(Get-ActiveTunNamesFast)) {
+                            if (Test-FirewallRuleHasTun $mainTunRuleLate $activeTun) { continue }
+                            if (Test-FirewallRuleHasTun $altRuleLate $activeTun) { continue }
+                            try {
+                                if ($altRuleLate) {
+                                    $curAliasesLate = @(Get-GuardRuleFilter ([string]$altRuleLate.Name) 'Interface' | Where-Object { $_ -and $_ -ne 'Any' -and $_ -ne '0' })
+                                    $mergedAliasesLate = @($curAliasesLate + @($activeTun) | Select-Object -Unique)
+                                    Set-NetFirewallRule -InputObject $altRuleLate -InterfaceAlias $mergedAliasesLate -LocalAddress $tunLocalAddrsLate -Enabled True -ErrorAction Stop
+                                    Reset-RuleCache
+                                    $script:repairedItems += ('TUN-Alt(' + $activeTun + ')')
+                                }
+                                else {
+                                    New-NetFirewallRule -Name 'AI-Guard-Allow-TUN-Alt' -DisplayName 'AI-Guard-Allow-TUN-Alt' `
+                                        -Direction Outbound -Action Allow -InterfaceAlias $activeTun -LocalAddress $tunLocalAddrsLate -Profile Any -Enabled True `
+                                        -Description ('Allow outbound traffic routed into alternate TUN (' + $activeTun + ').') | Out-Null
+                                    Reset-RuleCache
+                                    $altRuleLate = Get-GuardRule 'AI-Guard-Allow-TUN-Alt'
+                                    $script:repairedItems += ('TUN-Alt(' + $activeTun + ')')
+                                }
                             }
-                            else {
-                                New-NetFirewallRule -Name 'AI-Guard-Allow-TUN-Alt' -DisplayName 'AI-Guard-Allow-TUN-Alt' `
-                                    -Direction Outbound -Action Allow -InterfaceAlias $activeTun -LocalAddress $tunLocalAddrsLate -Profile Any -Enabled True `
-                                    -Description ('Allow outbound traffic routed into alternate TUN (' + $activeTun + ').') | Out-Null
-                                Reset-RuleCache
-                                $altRuleLate = Get-GuardRule 'AI-Guard-Allow-TUN-Alt'
-                                $script:repairedItems += ('TUN-Alt(' + $activeTun + ')')
-                            }
+                            catch { }
                         }
-                        catch { }
+                    }
+                    if ($tunFlipped -or $lateConfigSynced) {
+                        if ($lateFp.PolicyStamp -eq $ensuredFp.PolicyStamp -and $lateFp.ProtFlag -eq $ensuredFp.ProtFlag) {
+                            $ensuredFp = $lateFp
+                        }
                     }
                 }
 
                 Heal-StaleLoopbackProxyFast
+            }
+
+            if ($script:missingRules.Count -eq 0 -and $ensuredFp) {
+                Write-EventCoalesceState -MetaPath $eventCoalesceFile -NetFp $ensuredFp.NetFingerprint -FullFp $ensuredFp.FullFingerprint
             }
 
             if ($script:repairedItems.Count -gt 0) {

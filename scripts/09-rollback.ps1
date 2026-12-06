@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.9.8 - rollback & baseline restore (100% thorough uninstaller)
+# AI-Net-Guard v5.9.9 - rollback & baseline restore (100% thorough uninstaller)
 [CmdletBinding()]
 param(
     [string]$Root = 'C:\AI-Net-Guard',
@@ -24,7 +24,7 @@ function Log ($msg) {
 }
 
 $DohServer = '223.5.5.5'
-Log ('AI-Net-Guard v5.9.8 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
+Log ('AI-Net-Guard v5.9.9 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
 Log ('user: ' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
 
 # ------------------------------------------------------------------ admin check
@@ -533,8 +533,8 @@ try {
     $nodeIpsToRemove = @()
     $nodeMeta = Join-Path $BackupDir 'node-sync.meta'
     if (Test-Path -LiteralPath $nodeMeta) {
-        $metaContent = Get-Content -LiteralPath $nodeMeta -Raw -ErrorAction SilentlyContinue
-        if ($metaContent -match '\|([\d\.,]+)\|') {
+        $metaContent = [System.IO.File]::ReadAllText($nodeMeta, [System.Text.Encoding]::UTF8)
+        if ($metaContent -match '\|([\d\.,a-fA-F:]+)\|') {
             $nodeIpsToRemove += @($Matches[1].Split(','))
         }
     }
@@ -549,6 +549,11 @@ try {
         Remove-NetRoute -DestinationPrefix ($nip + '/32') -PolicyStore ActiveStore -Confirm:$false -ErrorAction SilentlyContinue
         Remove-NetRoute -DestinationPrefix ($nip + '/32') -PolicyStore PersistentStore -Confirm:$false -ErrorAction SilentlyContinue
         Log ('removed node host route: ' + $nip + '/32')
+    }
+    foreach ($nv6 in @($nodeIpsToRemove | Where-Object { $_ -and ($_ -like '*:*') -and (Get-Command Test-GuardPublicNodeIpv6 -ErrorAction SilentlyContinue) -and (Test-GuardPublicNodeIpv6 -IpStr $_) } | Select-Object -Unique)) {
+        Remove-NetRoute -DestinationPrefix ($nv6 + '/128') -PolicyStore ActiveStore -Confirm:$false -ErrorAction SilentlyContinue
+        Remove-NetRoute -DestinationPrefix ($nv6 + '/128') -PolicyStore PersistentStore -Confirm:$false -ErrorAction SilentlyContinue
+        Log ('removed node host route: ' + $nv6 + '/128')
     }
 } catch { }
 
@@ -579,7 +584,7 @@ if (Test-Path -LiteralPath $pf) {
 
 # Remove dynamic metadata files only when rollback succeeded cleanly (#06)
 if ($rollbackErrors.Count -eq 0) {
-    foreach ($metaFile in @('mode-state.json', 'node-sync.meta', 'node-routes.meta', 'candidate-nodes.json', 'pinned-nodes.json', 'foreign-block.meta', 'cn-rule.sig', 'cn-file.meta', 'auto-disabled-outbound-allow.json', 'hotplug-ipv6.json', 'b1-guard.meta', 'guard-policy.last-good.json', 'protected-lock.flag', 'v54-migrated.flag')) {
+    foreach ($metaFile in @('mode-state.json', 'node-sync.meta', 'node-routes.meta', 'event-coalesce.meta', 'candidate-nodes.json', 'pinned-nodes.json', 'foreign-block.meta', 'cn-rule.sig', 'cn-file.meta', 'auto-disabled-outbound-allow.json', 'hotplug-ipv6.json', 'b1-guard.meta', 'guard-policy.last-good.json', 'protected-lock.flag', 'v54-migrated.flag')) {
         $mf = Join-Path $BackupDir $metaFile
         if (Test-Path -LiteralPath $mf) {
             Remove-Item -LiteralPath $mf -Force -ErrorAction SilentlyContinue

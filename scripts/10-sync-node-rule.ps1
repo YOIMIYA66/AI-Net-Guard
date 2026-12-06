@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.8 - maintenance: re-sync node allow rule after switching proxy node or core.
+    AI-Net-Guard v5.9.9 - maintenance: re-sync node allow rule after switching proxy node or core.
 
 .DESCRIPTION
     Note: In v5.4, 07-mode.ps1 automatically syncs AI-Guard-Allow-Node-TCP/UDP
@@ -701,6 +701,7 @@ try {
 
     $physRoute = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { $_.InterfaceAlias -notmatch '(?i)tun|wintun|sing|xray|meta|mihomo|loopback' -and $_.NextHop -ne '0.0.0.0' } |
+        Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric } |
         Select-Object -First 1
     if ($physRoute -and $physRoute.NextHop) {
         foreach ($nodeIp in $ips) {
@@ -712,7 +713,7 @@ try {
                     New-NetRoute -DestinationPrefix ($nodeIp + '/32') -InterfaceAlias $physRoute.InterfaceAlias -NextHop $physRoute.NextHop -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null
                     Write-Host ('[+] proxy node physical /32 host route added (ActiveStore): ' + $nodeIp + '/32 -> ' + $physRoute.NextHop + ' on ' + $physRoute.InterfaceAlias) -ForegroundColor Green
                 }
-                elseif ($curHostRoute[0].NextHop -ne $physRoute.NextHop -or $curHostRoute[0].InterfaceAlias -ne $physRoute.InterfaceAlias -or $curHostRoute[0].RouteMetric -ne 1) {
+                elseif ($curHostRoute.Count -ne 1 -or $curHostRoute[0].NextHop -ne $physRoute.NextHop -or $curHostRoute[0].InterfaceAlias -ne $physRoute.InterfaceAlias -or $curHostRoute[0].RouteMetric -ne 1) {
                     Remove-NetRoute -DestinationPrefix ($nodeIp + '/32') -PolicyStore ActiveStore -Confirm:$false -ErrorAction SilentlyContinue
                     New-NetRoute -DestinationPrefix ($nodeIp + '/32') -InterfaceAlias $physRoute.InterfaceAlias -NextHop $physRoute.NextHop -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null
                     Write-Host ('[+] proxy node physical /32 host route updated (ActiveStore): ' + $nodeIp + '/32 -> ' + $physRoute.NextHop + ' on ' + $physRoute.InterfaceAlias) -ForegroundColor Green
@@ -720,8 +721,14 @@ try {
             }
         }
     }
+    else {
+        foreach ($nodeIp in @($ips | Where-Object { $_ -match '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$' })) {
+            Remove-NetRoute -DestinationPrefix ($nodeIp + '/32') -PolicyStore ActiveStore -Confirm:$false -ErrorAction SilentlyContinue
+        }
+    }
     $physRouteV6 = Get-NetRoute -DestinationPrefix '::/0' -AddressFamily IPv6 -ErrorAction SilentlyContinue |
         Where-Object { $_.InterfaceAlias -notmatch '(?i)tun|wintun|sing|xray|meta|mihomo|loopback' -and $_.NextHop -ne '::' } |
+        Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric } |
         Select-Object -First 1
     if ($allowIpv6Nodes -and $physRouteV6 -and $physRouteV6.NextHop) {
         foreach ($nodeV6 in @($ips | Where-Object { Test-GuardPublicNodeIpv6 -IpStr $_ })) {
@@ -731,11 +738,16 @@ try {
                 New-NetRoute -DestinationPrefix ($nodeV6 + '/128') -InterfaceAlias $physRouteV6.InterfaceAlias -NextHop $physRouteV6.NextHop -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null
                 Write-Host ('[+] proxy node physical /128 IPv6 route added (ActiveStore): ' + $nodeV6 + '/128 -> ' + $physRouteV6.NextHop + ' on ' + $physRouteV6.InterfaceAlias) -ForegroundColor Green
             }
-            elseif ($curV6Route[0].NextHop -ne $physRouteV6.NextHop -or $curV6Route[0].InterfaceAlias -ne $physRouteV6.InterfaceAlias -or $curV6Route[0].RouteMetric -ne 1) {
+            elseif ($curV6Route.Count -ne 1 -or $curV6Route[0].NextHop -ne $physRouteV6.NextHop -or $curV6Route[0].InterfaceAlias -ne $physRouteV6.InterfaceAlias -or $curV6Route[0].RouteMetric -ne 1) {
                 Remove-NetRoute -DestinationPrefix ($nodeV6 + '/128') -PolicyStore ActiveStore -Confirm:$false -ErrorAction SilentlyContinue
                 New-NetRoute -DestinationPrefix ($nodeV6 + '/128') -InterfaceAlias $physRouteV6.InterfaceAlias -NextHop $physRouteV6.NextHop -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null
                 Write-Host ('[+] proxy node physical /128 IPv6 route updated (ActiveStore): ' + $nodeV6 + '/128 -> ' + $physRouteV6.NextHop + ' on ' + $physRouteV6.InterfaceAlias) -ForegroundColor Green
             }
+        }
+    }
+    elseif ($allowIpv6Nodes) {
+        foreach ($nodeV6 in @($ips | Where-Object { Test-GuardPublicNodeIpv6 -IpStr $_ })) {
+            Remove-NetRoute -DestinationPrefix ($nodeV6 + '/128') -PolicyStore ActiveStore -Confirm:$false -ErrorAction SilentlyContinue
         }
     }
     New-Item -ItemType Directory -Path (Split-Path $nodeRoutesMeta) -Force | Out-Null
@@ -799,7 +811,7 @@ $nodeMeta = Join-Path $Root 'backup\node-sync.meta'
 New-Item -ItemType Directory -Path (Split-Path $nodeMeta) -Force | Out-Null
 $domainTag = if ($usedDomain) { '|domain' } else { '|ip' }
 $metaLine = ($cfgItem.Length.ToString() + ':' + $cfgItem.LastWriteTimeUtc.Ticks.ToString() + '|' + ($ips -join ',') + '|' + ($tcpPorts -join ',') + '|' + ($udpPorts -join ',') + '|' + $coreExe + $domainTag)
-Set-Content -LiteralPath $nodeMeta -Value $metaLine -Encoding ASCII
+[System.IO.File]::WriteAllText($nodeMeta, $metaLine, (New-Object System.Text.UTF8Encoding($false)))
 
 # Optional opt-in candidate subscription node rules (AI-Guard-Allow-Candidates-*)
 if ($ClearCandidateNodes) {

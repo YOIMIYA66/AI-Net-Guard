@@ -1,9 +1,9 @@
-# AI-Net-Guard 实现方案与持续审查文档（v5.9.8 · 网络事件排队防丢与主力节点 Pin 常驻白名单版）
+# AI-Net-Guard 实现方案与持续审查文档（v5.9.9 · 热点切换加速、事件风暴去抖与防漂移加固版）
 
 > 运行环境：Windows 11 24H2（PowerShell 5.1 & PowerShell 7.x 双引擎兼容）
 > 代理环境：v2rayN 7.x / Xray + sing-box + Mihomo（自动探测 v2rayN 安装路径或通过 `$env:V2RAYN_ROOT` / `-V2rayNRoot` 指定）
 > 节点同步：**v5.8.1 默认开启多内核自动同步**（支持 `sing-box` 多出站/hy2 `server_ports` 端口跳跃、双核心 DoH 伴生规则、域名周期刷新与旧 `/32` 路由清理）
-> 版本状态：**v5.9.8 网络事件排队防丢与主力节点 Pin 常驻白名单版**（新增 `AI-Guard-Mode-Event` 排队触发防丢事件、late-settle 物理阻断联动与 `10-sync-node-rule.ps1 -PinCurrentNode` / `-ClearPinnedNodes` 叠加式主力节点常驻白名单，详见 16.24）
+> 版本状态：**v5.9.9 热点切换加速、事件风暴去抖与防漂移加固版**（根除多核心伪漂移死循环、`Queue` 网络事件指纹去抖、最低跃点 `/32`/`/128` 宿主路由与切网域名缓存即时失效、TUN 物理网段碰撞重算、DHCPv6/NDP 内部规则分级与 GUI R26 校验对齐，详见 16.25）
 > 默认部署目录：`C:\AI-Net-Guard`（内置 `backup\v54-migrated.flag` 零触控自迁移引擎）
 
 ---
@@ -913,3 +913,28 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
    - `10-sync-node-rule.ps1` 新增 `-PinCurrentNode`（将当前节点公网 IP 与 TCP/UDP 端口叠加写入 `backup\pinned-nodes.json` 并通过共享函数 `Sync-AllowlistCoreRules` 同步 `AI-Guard-Allow-Pinned-<Core>-{TCP,UDP}`）与 `-ClearPinnedNodes`；支持在同一台 VPS 的多协议/多端口（如 VLESS + Hysteria2）间增量累加，且在切去其他临时机场节点后仍保持对主力 VPS 的直连放行。
    - `07-mode.ps1` 在 `Get-FirewallRuleAnalysis` 中授权 `AI-Guard-Allow-Pinned-*`（强制要求同时具备 `App=` 与 `RA[46]=` 作用域）、在 `Sync-ForeignPhysicalBlockIfNeeded` 豁免已 Pin 的 IPv4，并在 `-Status` 展示 `pinned nodes` 统计；`lib-guard-common.ps1` 将 `candidate-nodes.json` 与 `pinned-nodes.json` 纳入安装目录 ACL 审计；`09-rollback.ps1` 在回滚时一并清理 `pinned-nodes.json`。
 3. **双引擎门禁扩展（`tests/test-stun-ports.ps1`）**：新增第 26 节回归测试，验证 `Queue` 事件策略、late-settle 物理阻断联动、Pinned 规则接线/ACL 审计/回滚清理及叠加多端口读写往返（Windows PowerShell 5.1 **75/75 PASS**、PowerShell 7.7 **74/74 PASS**）。
+
+---
+
+### 16.25 v5.9.9：热点切换加速、事件风暴去抖与防漂移加固（2026-12-06）
+
+针对切换手机热点（Wi-Fi 热点 / USB 共享网络）时代理延迟卡顿并最终跌至 `-1ms` 的完整根因排查，落地 P0–P2 全套优化与安全一致性加固，继续保持 **0 MB 后台常驻内存** 与 `DefaultOutbound = Block` 基线：
+
+1. **P0-1 根除多核心 WebRTC 盾伪漂移死循环（`scripts/07-mode.ps1`、`scripts/15-webrtc-browser-shield.ps1`）**：
+   - `Test-ShieldDriftFast` 与 `15-webrtc-browser-shield.ps1` 统一改为**全量已安装代理核心并集发现**（运行中进程 + `AI-Guard-Allow-*` 规则 + `$V2rayNRoot\bin` 目录下全部核心二进制），并在 `07-mode.ps1` 调用 `15-webrtc-browser-shield.ps1` 时显式透传 `-Root` 与 `-V2rayNRoot`。
+   - `15-webrtc-browser-shield.ps1 -Apply` 同步更新全部备用核心的物理网卡 `IF=` 列表，并在确认已发现核心后自动清理已卸载核心残留的 `AI-Guard-Block-WebRTC-*-CoreSTUN-{UDP,TCP}` 规则，避免每次事件触发重复拉起耗时 8–18 s 的子进程。
+2. **P0-2 `Queue` 网络事件风暴指纹去抖与 late-settle 切网重收敛（`scripts/07-mode.ps1`、`scripts/09-rollback.ps1`）**：
+   - 保留 `AI-Guard-Mode-Event` 的 `<MultipleInstancesPolicy>Queue</MultipleInstancesPolicy>` 不丢事件机制，同时在写锁内引入 `Get-NetworkEventFingerprint` / `Test-EventCoalesceState` / `Write-EventCoalesceState`（落盘 `backup\event-coalesce.meta`）。当 4 秒内排队到达的突发事件具有完全相同的 TUN/物理网卡/默认网关/`config.json`/`guard-policy.json`/Protected 状态指纹时直接快速收敛跳过，避免串行队列阻塞与写锁超时。
+   - 在 `+800 ms` late-settle 阶段新增物理网络指纹比对：若 DHCP 租约或热点网关在结算窗口内才完成就绪，自动重新执行 `Ensure-Guard` 收敛，再写入已确保的最终指纹；`09-rollback.ps1` 同步清理 `event-coalesce.meta`。
+3. **P0-3 热点场景 `/32`/`/128` 宿主路由与域名节点缓存即时刷新（`scripts/07-mode.ps1`、`scripts/10-sync-node-rule.ps1`）**：
+   - 新增 `Parse-Ipv4RouteTableFast` 零 CIM 解析 `route.exe PRINT -4`，按**最低总跃点（RouteMetric + InterfaceMetric）**识别当前主物理默认网关（忽略 TUN 0 跃点 `On-link` 路由），并要求每个活跃节点 `/32` 路由严格唯一且指向该主网关；当全部物理网关断开时主动清理残留 `/32`/`/128` 死路由，防止切网后黑洞。
+   - `10-sync-node-rule.ps1` 同步补齐 `0.0.0.0/0` 与 `::/0` 按总跃点排序、多路由去重（`$curHostRoute.Count -ne 1` / `$curV6Route.Count -ne 1`）与无网关清理；`09-rollback.ps1` 同步清理 `/128` 节点路由。
+   - `Sync-NodeRuleFast` 新增 `-ForceDomainRefresh`：当 `event-coalesce.meta` 检测到物理网卡/IP/主网关发生切换时，对域名节点立即绕过 15 分钟 TTL 缓存重新解析，并联动刷新 `/32` 路由与 `AI-Guard-Block-Foreign-Physical`。
+4. **P1-1~P1-3 安全边界一致性加固（`scripts/07-mode.ps1`、`gui/Services/SystemProbeService.cs`）**：
+   - 新增 `Test-TunLocalAddressDrift`：当物理网卡切入与默认 TUN 网段冲突的热点子网（如 iPhone `172.20.10.x` 命中 `172.20.0.0/16`，或运营商 CGNAT `100.64.x.x` 命中 `100.64.0.0/10`）时动态重算 `AI-Guard-Allow-TUN(-Alt)` 的 `LocalAddress`，切回普通网段后自动恢复，且在 TUN 开关切换时零冗余写入。
+   - `Get-FirewallRuleAnalysis` 将带 `RA6=` 的 `AI-Guard-Allow-DHCPv6` / `AI-Guard-Allow-NDP` 归类为内部策略托管规则（不再误写入 `backup\auto-disabled-outbound-allow.json`），在 `Ensure-Guard` 第 5 节按 `DisablePhysicalIpv6` 策略自动启停，并在第 3b 节自动清理历史误隔离条目。
+   - GUI `SystemProbeService.cs` 新增 `IsAuthorizedAiGuardRule`，完整对齐 `07-mode.ps1` R26 对宽放出站放行与伪造 `AI-Guard-*` 规则名的校验口径。
+5. **P2-1~P2-2 编码与打包一致性清理（`scripts/02-killswitch.ps1`、`scripts/07-mode.ps1`、`scripts/10-sync-node-rule.ps1`、`gui/build.ps1`）**：
+   - `node-sync.meta` 全链路统一改为 UTF-8 无 BOM 读写，避免非 ASCII 路径下的 `V2rayNRoot` 截断乱码。
+   - `gui/build.ps1` 移除 `payload.zip` 中冗余的根目录 `07-mode.ps1` 副本，仅保留 `scripts/07-mode.ps1` 单一入口。
+6. **双引擎门禁扩展（`tests/test-stun-ports.ps1`）**：新增第 27 节行为级与静态断言，覆盖 `Test-ShieldDriftFast`、`Test-EventCoalesceState`、`Parse-Ipv4RouteTableFast`、`Test-TunLocalAddressDrift`、DHCPv6/NDP 内部归类与自清理、GUI R26 校验对齐及 P2 编解码/打包门禁，Windows PowerShell 5.1 与 PowerShell 7.7.0 双引擎均通过 **90/90 断言**。

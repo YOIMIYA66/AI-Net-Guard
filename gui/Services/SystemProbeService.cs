@@ -349,14 +349,16 @@ namespace AiNetGuard.Gui.Services
                         string v = rk.GetValue(valName) as string;
                         if (string.IsNullOrEmpty(v)) continue;
 
-                        bool active = v.IndexOf("Active=TRUE", StringComparison.OrdinalIgnoreCase) >= 0;
+                        bool active = string.Equals(ExtractRuleField(v, "Active"), "TRUE", StringComparison.OrdinalIgnoreCase);
+                        bool isOutboundAllow = string.Equals(ExtractRuleField(v, "Dir"), "Out", StringComparison.OrdinalIgnoreCase) &&
+                                               string.Equals(ExtractRuleField(v, "Action"), "Allow", StringComparison.OrdinalIgnoreCase);
                         string displayName = ExtractRuleField(v, "Name");
+                        string ruleId = !string.IsNullOrEmpty(displayName) ? displayName : valName;
                         bool isAiGuard = valName.StartsWith("AI-Guard-", StringComparison.OrdinalIgnoreCase) ||
                                          displayName.StartsWith("AI-Guard-", StringComparison.OrdinalIgnoreCase);
 
-                        if (isAiGuard)
+                        if (IsAuthorizedAiGuardRule(isAiGuard, ruleId, v, active, isOutboundAllow))
                         {
-                            string ruleId = !string.IsNullOrEmpty(displayName) ? displayName : valName;
                             if (string.Equals(ruleId, "AI-Guard-Allow-CN", StringComparison.OrdinalIgnoreCase) && active)
                                 snap.CnRuleActive = true;
                             else if (string.Equals(ruleId, "AI-Guard-Allow-TUN", StringComparison.OrdinalIgnoreCase) && active)
@@ -371,9 +373,7 @@ namespace AiNetGuard.Gui.Services
                                 snap.NodeSummary = FormatNodeSummaryFromRaw(v);
                             }
                         }
-                        else if (active &&
-                                 v.IndexOf("Dir=Out", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                                 v.IndexOf("Action=Allow", StringComparison.OrdinalIgnoreCase) >= 0)
+                        else if (active && isOutboundAllow)
                         {
                             if (!exceptions.Contains(valName) && (string.IsNullOrEmpty(displayName) || !exceptions.Contains(displayName)))
                             {
@@ -385,6 +385,39 @@ namespace AiNetGuard.Gui.Services
                 }
             }
             catch { }
+        }
+
+        private static bool IsAuthorizedAiGuardRule(bool isAiGuard, string ruleId, string rawRule, bool active, bool isOutboundAllow)
+        {
+            if (!isAiGuard || string.IsNullOrEmpty(ruleId) || string.IsNullOrEmpty(rawRule))
+                return false;
+
+            bool hasRa4 = !string.IsNullOrEmpty(ExtractRuleField(rawRule, "RA4"));
+            bool hasRa6 = !string.IsNullOrEmpty(ExtractRuleField(rawRule, "RA6"));
+            bool hasIf = !string.IsNullOrEmpty(ExtractRuleField(rawRule, "IF"));
+            bool hasApp = !string.IsNullOrEmpty(ExtractRuleField(rawRule, "App"));
+
+            bool isDangerousBlanket = active && isOutboundAllow && !hasRa4 && !hasRa6 && !hasIf && !hasApp;
+            if (isDangerousBlanket)
+                return false;
+
+            bool isStandardRule = Regex.IsMatch(
+                ruleId,
+                @"^AI-Guard-(Allow|Block)-(CN|TUN|TUN-Alt|PhysicalIP-On-TUN|Foreign-Physical|Foreign-Physical-IPv6|Node-TCP|Node-UDP|DoH-Ali|DHCP|LAN|NCSI|Core-.*|WebRTC-.*)$",
+                RegexOptions.IgnoreCase);
+            bool isCandidateRule = Regex.IsMatch(
+                ruleId,
+                @"^AI-Guard-Allow-Candidates-[A-Za-z0-9._-]+-(TCP|UDP)$",
+                RegexOptions.IgnoreCase) && hasApp && (hasRa4 || hasRa6);
+            bool isPinnedRule = Regex.IsMatch(
+                ruleId,
+                @"^AI-Guard-Allow-Pinned-[A-Za-z0-9._-]+-(TCP|UDP)$",
+                RegexOptions.IgnoreCase) && hasApp && (hasRa4 || hasRa6);
+            bool isIpv6BootstrapRule =
+                (string.Equals(ruleId, "AI-Guard-Allow-DHCPv6", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(ruleId, "AI-Guard-Allow-NDP", StringComparison.OrdinalIgnoreCase)) && hasRa6;
+
+            return isStandardRule || isCandidateRule || isPinnedRule || isIpv6BootstrapRule;
         }
 
         private static string ExtractRuleField(string raw, string key)

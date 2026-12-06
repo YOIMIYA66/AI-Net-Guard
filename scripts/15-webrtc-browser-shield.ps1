@@ -71,7 +71,8 @@ param(
     [switch]$Remove,
     [switch]$DryRun,
     [switch]$Quiet,
-    [string]$Root = $(if ($PSScriptRoot) { (Split-Path -Parent $PSScriptRoot) } else { 'C:\AI-Net-Guard' })
+    [string]$Root = $(if ($PSScriptRoot) { (Split-Path -Parent $PSScriptRoot) } else { 'C:\AI-Net-Guard' }),
+    [string]$V2rayNRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -302,47 +303,74 @@ foreach ($k in $candidates.Keys) {
     if (Test-Path -LiteralPath $exe) { $targets += [pscustomobject]@{ Tag = $k; Exe = $exe } }
 }
 
-# proxy cores: the process that actually egresses the physical NIC while a TUN is up.
-# Prefer the live process path; when the core is stopped, derive the bin root from the
-# running v2rayN GUI so the rules still get created before the tunnel comes back.
-$coreExe = New-Object System.Collections.Generic.List[string]
+# proxy cores: discover the full union of live core processes, guard Allow rules, and
+# installed binaries under v2rayN\bin so standby cores stay synchronized with active NICs
+# and match 07-mode.ps1::Test-ShieldDriftFast (no false-drift loops while one core runs).
+$coreByTag = [ordered]@{}
+$coreSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$binRoots = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+function Add-DiscoveredCorePath([string]$ExePath) {
+    if (-not $ExePath) { return }
+    if (-not (Test-Path -LiteralPath $ExePath)) { return }
+    $tag = [System.IO.Path]::GetFileNameWithoutExtension($ExePath)
+    if ($tag -and $coreSeen.Add($tag)) {
+        $coreByTag[$tag] = $ExePath
+    }
+    $pDir = Split-Path -Parent $ExePath
+    $gpDir = if ($pDir) { Split-Path -Parent $pDir } else { '' }
+    if ($gpDir -and ((Split-Path -Leaf $gpDir) -ieq 'bin') -and (Test-Path -LiteralPath $gpDir)) {
+        [void]$binRoots.Add($gpDir)
+    }
+}
+
 foreach ($n in @('xray', 'sing-box', 'mihomo', 'mihomo-windows-amd64-v1')) {
     foreach ($p in @(Get-Process -Name $n -ErrorAction SilentlyContinue)) {
-        try { if ($p.Path) { if (-not $coreExe.Contains($p.Path)) { $coreExe.Add($p.Path) } } } catch { }
+        try { if ($p.Path) { Add-DiscoveredCorePath $p.Path } } catch { }
     }
 }
-if ($coreExe.Count -eq 0) {
-    # An unelevated shell cannot read the path of a core running at a higher integrity,
-    # but the guard's own Allow rules already store it. Reuse them before guessing dirs.
-    foreach ($rn in @('AI-Guard-Allow-Node-TCP', 'AI-Guard-Allow-Core-Xray-TCP', 'AI-Guard-Allow-Core-Xray-UDP',
-            'AI-Guard-Allow-Core-SingBox-TCP', 'AI-Guard-Allow-Core-mihomo-TCP', 'AI-Guard-Allow-Core-mihomo-windows-amd64-v1-TCP')) {
-        $rr = Get-GuardRule $rn
-        if (-not $rr) { continue }
-        $prog = [string](Get-GuardRuleFilter $rn 'Application')
-        if (-not $prog -or $prog -eq 'Any') { continue }
-        if ($prog -notmatch '(?i)(xray|sing-box|mihomo).*\.exe$') { continue }
-        if ((Test-Path -LiteralPath $prog) -and -not $coreExe.Contains($prog)) { $coreExe.Add($prog) }
+foreach ($rn in @((Get-RuleIndex).Keys | Where-Object { $_ -match '^AI-Guard-Allow-(?:Node-TCP|Core-.+-(?:TCP|UDP))$' } | Select-Object -Unique)) {
+    $prog = [string](Get-GuardRuleFilter $rn 'Application')
+    if (-not $prog -or $prog -eq 'Any') { continue }
+    if ($prog -notmatch '(?i)(xray|sing-box|mihomo).*\.exe$') { continue }
+    Add-DiscoveredCorePath $prog
+}
+if ($V2rayNRoot) {
+    $v2Bin = Join-Path $V2rayNRoot 'bin'
+    if (Test-Path -LiteralPath $v2Bin) { [void]$binRoots.Add($v2Bin) }
+}
+else {
+    $polPath = Join-Path $Root 'backup\guard-policy.json'
+    if (Test-Path -LiteralPath $polPath) {
+        try {
+            $polObj = Get-Content -LiteralPath $polPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($polObj -and $polObj.V2rayNRoot) {
+                $polBin = Join-Path ([string]$polObj.V2rayNRoot) 'bin'
+                if (Test-Path -LiteralPath $polBin) { [void]$binRoots.Add($polBin) }
+            }
+        } catch { }
     }
 }
-if ($coreExe.Count -eq 0) {
-    $binRoots = New-Object System.Collections.Generic.List[string]
-    foreach ($pn in @('v2rayN', 'v2rayN-Core')) {
-        foreach ($p in @(Get-Process -Name $pn -ErrorAction SilentlyContinue)) {
-            try { if ($p.Path) { $binRoots.Add((Join-Path (Split-Path $p.Path -Parent) 'bin')) } } catch { }
-        }
+foreach ($pn in @('v2rayN', 'v2rayN-Core')) {
+    foreach ($p in @(Get-Process -Name $pn -ErrorAction SilentlyContinue)) {
+        try {
+            if ($p.Path) {
+                $pBin = Join-Path (Split-Path $p.Path -Parent) 'bin'
+                if (Test-Path -LiteralPath $pBin) { [void]$binRoots.Add($pBin) }
+            }
+        } catch { }
     }
-    $binRoots.Add((Join-Path $env:APPDATA 'v2rayN\bin'))
-    foreach ($br in $binRoots) {
-        if (-not (Test-Path -LiteralPath $br)) { continue }
-        foreach ($f in @(Get-ChildItem -LiteralPath $br -Recurse -Include 'xray.exe', 'sing-box.exe', 'mihomo.exe', 'mihomo-windows-amd64-v1.exe' -File -ErrorAction SilentlyContinue)) {
-            if (-not $coreExe.Contains($f.FullName)) { $coreExe.Add($f.FullName) }
-        }
+}
+$appBin = Join-Path $env:APPDATA 'v2rayN\bin'
+if (Test-Path -LiteralPath $appBin) { [void]$binRoots.Add($appBin) }
+foreach ($br in @($binRoots)) {
+    foreach ($f in @(Get-ChildItem -LiteralPath $br -Recurse -Include 'xray.exe', 'sing-box.exe', 'mihomo.exe', 'mihomo-windows-amd64-v1.exe' -File -ErrorAction SilentlyContinue)) {
+        Add-DiscoveredCorePath $f.FullName
     }
 }
 $cores = @()
-foreach ($e in $coreExe) {
-    $tag = [System.IO.Path]::GetFileNameWithoutExtension($e)
-    $cores += [pscustomobject]@{ Tag = $tag; Exe = $e }
+foreach ($k in $coreByTag.Keys) {
+    $cores += [pscustomobject]@{ Tag = $k; Exe = $coreByTag[$k] }
 }
 
 # STUN / TURN well-known ports, from lib-stun-guard.ps1 (the single definition).
@@ -584,6 +612,25 @@ foreach ($c in $cores) {
 }
 if ($cores.Count -eq 0) {
     Say '  [warn] no proxy core found - core STUN block skipped (TUN-mode leak path stays open)' 'Red'
+}
+else {
+    # Sweep CoreSTUN rules whose core binary is no longer installed/running so 07-mode drift check converges cleanly.
+    $sweptNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($rr in @((Get-RuleIndex).Values)) {
+        if (-not $rr) { continue }
+        $nm = [string]$rr.Name
+        if ($nm -notmatch '^AI-Guard-Block-WebRTC-(.+)-CoreSTUN-(?:UDP|TCP)$') { continue }
+        if ($coreSeen.Contains($Matches[1])) { continue }
+        if (-not $sweptNames.Add($nm)) { continue }
+        if ($DryRun) {
+            Say ('  [dry] remove stale {0}' -f $nm) 'DarkGray'
+            continue
+        }
+        Remove-NetFirewallRule -Name $nm -ErrorAction SilentlyContinue
+        Reset-RuleCache
+        Say ('  removed stale {0}' -f $nm) 'Yellow'
+        $changed++
+    }
 }
 
 Say ' '

@@ -232,15 +232,6 @@ try {
                 [System.IO.Compression.CompressionLevel]::Optimal
             )
             $packedCount++
-            if ($sf.Name -eq '07-mode.ps1') {
-                [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                    $zip,
-                    $sf.FullName,
-                    '07-mode.ps1',
-                    [System.IO.Compression.CompressionLevel]::Optimal
-                )
-                $packedCount++
-            }
         }
     }
 }

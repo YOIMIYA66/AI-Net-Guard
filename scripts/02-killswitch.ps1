@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.8 - step 2: static default-deny firewall + CN & TUN allowlist.
+    AI-Net-Guard v5.9.9 - step 2: static default-deny firewall + CN & TUN allowlist.
 
 .DESCRIPTION
     Configures Windows Defender Firewall for the v5.1 zero-switch static guard:
@@ -861,7 +861,7 @@ if (-not $StrictKillSwitchOnly) {
         $cfgFileItem = Get-Item -LiteralPath $cfgPath -ErrorAction SilentlyContinue
         if ($cfgFileItem) {
             $nodeMetaVal = ($cfgFileItem.Length.ToString() + ':' + $cfgFileItem.LastWriteTimeUtc.Ticks.ToString() + '|' + ($nodeAddress -join ',') + '|' + ($allPorts -join ',') + '|' + ($NodeUdpPorts -join ',') + '|' + $xrayExe)
-            Set-Content -LiteralPath (Join-Path $BackupDir 'node-sync.meta') -Value $nodeMetaVal -Encoding ASCII
+            [System.IO.File]::WriteAllText((Join-Path $BackupDir 'node-sync.meta'), $nodeMetaVal, (New-Object System.Text.UTF8Encoding($false)))
         }
         Set-Content -LiteralPath (Join-Path $BackupDir 'legacy-rules-cleaned-v51.flag') -Value (Get-Date).ToString('o') -Encoding ASCII
         Set-Content -LiteralPath (Join-Path $BackupDir 'v54-migrated.flag') -Value (Get-Date).ToString('o') -Encoding ASCII
