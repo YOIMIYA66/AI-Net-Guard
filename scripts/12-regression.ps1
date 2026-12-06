@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.9 - automated regression suite (policy-aware, TUN-on/off & multi-core aware, zero capture bloat).
+    AI-Net-Guard v5.9.10 - automated regression suite (policy-aware, TUN-on/off & multi-core aware, zero capture bloat).
 
 .DESCRIPTION
     Verifies the v5.4 static guard end-to-end. Read-only, except for a temporary
@@ -273,7 +273,7 @@ function Get-ConfiguredNodeInfo {
     }
 }
 
-W ('=== AI-Net-Guard v5.9.9 regression ' + (Get-Date -Format 'o') + ' ===')
+W ('=== AI-Net-Guard v5.9.10 regression ' + (Get-Date -Format 'o') + ' ===')
 function Get-ActiveIpPhysicalNics {
     @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object {
         $_.OperationalStatus -eq 'Up' -and
@@ -411,7 +411,10 @@ Check 'IPv4/IPv6 prefix precedence policy' {
     else {
         $v4 = Get-NetPrefixPolicy -ErrorAction SilentlyContinue | Where-Object { $_.Prefix -eq '::ffff:0:0/96' } | Select-Object -First 1
         $v6 = Get-NetPrefixPolicy -ErrorAction SilentlyContinue | Where-Object { $_.Prefix -eq '::/0' } | Select-Object -First 1
-        if ($v4 -and $v6 -and $v4.Precedence -le $v6.Precedence) {
+        if (-not $v4 -or -not $v6) {
+            throw 'missing prefix policy entry (::ffff:0:0/96 or ::/0 not returned by Get-NetPrefixPolicy)'
+        }
+        if ($v4.Precedence -le $v6.Precedence) {
             throw ('::ffff:0:0/96 (' + $v4.Precedence + ') <= ::/0 (' + $v6.Precedence + ')')
         }
         ('::ffff:0:0/96=' + $v4.Precedence + ' > ::/0=' + $v6.Precedence)
@@ -709,38 +712,45 @@ if ($tunUp) {
     }
     Check 'egress = proxy node' {
         $ip = (Invoke-DirectHttp -Url 'https://api.ipify.org' -TimeoutSec 15).Content.Trim()
-        if ($nodeInfo.Ips.Count -gt 0 -and ($nodeInfo.Ips -notcontains $ip) -and ($ip -ne $nodeAddr)) {
+        if ($nodeInfo.Ips.Count -eq 0) {
+            if (-not $nodeAddr) { return ('SKIP - no configured proxy node address (observed egress=' + $ip + ')') }
+            throw ('could not resolve expected proxy node IP for "' + $nodeAddr + '" (observed egress=' + $ip + ')')
+        }
+        if (($nodeInfo.Ips -notcontains $ip) -and ($ip -ne $nodeAddr)) {
             throw ('egress=' + $ip + ' expected=' + ($nodeInfo.Ips -join ','))
         }
         $ip
     }
 
     Check 'physical adapter socket direct egress blocked to foreign IP while TUN up' {
-        $physNic = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch '(?i)wintun|sing-tun|mihomo|singbox|xray|tap|loopback|virtual' -and $_.Name -notmatch '(?i)tun|loopback|xray|singbox|mihomo' } | Select-Object -First 1
-        if (-not $physNic) { return 'SKIP - no active physical adapter' }
-        $physIp = (Get-NetIPAddress -InterfaceIndex $physNic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress
-        if (-not $physIp) { return 'SKIP - no physical IPv4' }
+        $physNics = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch '(?i)wintun|sing-tun|mihomo|singbox|xray|tap|loopback|virtual' -and $_.Name -notmatch '(?i)tun|loopback|xray|singbox|mihomo' })
+        if ($physNics.Count -eq 0) { return 'SKIP - no active physical adapter' }
+        $tested = @()
         $targetForeignIp = '13.107.246.51'
         $probeSince = (Get-Date).AddSeconds(-2)
-        $localEp = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse($physIp), 0)
-        $sock = New-Object System.Net.Sockets.Socket([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp)
-        $leakedTcp = $false
-        $msgTcp = 'kernel blocked/timed out direct foreign egress on physical adapter'
-        try {
-            $sock.Bind($localEp)
-            $async = $sock.BeginConnect($targetForeignIp, 443, $null, $null)
-            if ($async.AsyncWaitHandle.WaitOne(2000, $false)) {
-                $sock.EndConnect($async)
-                $leakedTcp = $true
+        foreach ($physNic in $physNics) {
+            $physIp = (Get-NetIPAddress -InterfaceIndex $physNic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress
+            if (-not $physIp) { continue }
+            $localEp = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse($physIp), 0)
+            $sock = New-Object System.Net.Sockets.Socket([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp)
+            $leakedTcp = $false
+            try {
+                $sock.Bind($localEp)
+                $async = $sock.BeginConnect($targetForeignIp, 443, $null, $null)
+                if ($async.AsyncWaitHandle.WaitOne(2000, $false)) {
+                    $sock.EndConnect($async)
+                    $leakedTcp = $true
+                }
             }
+            catch { }
+            finally {
+                $sock.Close()
+            }
+            if ($leakedTcp) { throw ('direct physical outbound leak detected: ' + $physNic.Name + ' (' + $physIp + ') connected to ' + $targetForeignIp + ':443') }
+            $tested += ($physNic.Name + '=' + $physIp)
         }
-        catch {
-            $msgTcp = 'blocked by kernel WFP (' + $_.Exception.Message + ')'
-        }
-        finally {
-            $sock.Close()
-        }
-        if ($leakedTcp) { throw ('direct physical outbound leak detected: ' + $physIp + ' connected to ' + $targetForeignIp + ':443') }
+        if ($tested.Count -eq 0) { return 'SKIP - no physical IPv4' }
+        $msgTcp = 'blocked on ' + ($tested -join ', ')
         $origin5157 = Find-WfpBlockOrigin -DestinationIP $targetForeignIp -Since $probeSince
         if ($origin5157) { $msgTcp += '; WFP 5157 FilterOrigin=' + $origin5157 }
         $msgTcp
@@ -748,36 +758,39 @@ if ($tunUp) {
 
     if ($guardPolicy.BlockWebRtcLeak) {
         Check 'physical adapter raw WebRTC STUN UDP (19302) blocked' {
-            $physNic = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch '(?i)wintun|sing-tun|mihomo|singbox|xray|tap|loopback|virtual' -and $_.Name -notmatch '(?i)tun|loopback' } | Select-Object -First 1
-            if (-not $physNic) { return 'SKIP - no active physical adapter' }
-            $physIp = (Get-NetIPAddress -InterfaceIndex $physNic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress
-            if (-not $physIp) { return 'SKIP - no physical IPv4' }
+            $physNics = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch '(?i)wintun|sing-tun|mihomo|singbox|xray|tap|loopback|virtual' -and $_.Name -notmatch '(?i)tun|loopback' })
+            if ($physNics.Count -eq 0) { return 'SKIP - no active physical adapter' }
             $stunReqObj = if (-not $stunLibMissing) { New-StunBindingRequest } else { [pscustomobject]@{ Packet = [byte[]]@(0x00,0x01,0x00,0x00,0x21,0x12,0xA4,0x42,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xAA,0xBB,0xCC); TransactionId = [byte[]]@(0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xAA,0xBB,0xCC) } }
             $stunTargetIp = '74.125.250.129'
             $probeSince = (Get-Date).AddSeconds(-2)
-            $localEp = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse($physIp), 0)
-            $udp = New-Object System.Net.Sockets.UdpClient($localEp)
-            $udp.Client.ReceiveTimeout = 2000
-            $leakedStun = $false
-            $leakedInfo = ''
-            $msgStun = 'STUN UDP blocked/timed out'
-            try {
-                [void]$udp.Send($stunReqObj.Packet, $stunReqObj.Packet.Length, $stunTargetIp, 19302)
-                $rem = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
-                $resp = $udp.Receive([ref]$rem)
-                if ($resp -and $resp.Length -gt 0) {
-                    $leakedStun = $true
-                    $mapped = if (-not $stunLibMissing) { ConvertFrom-StunResponse -Packet $resp -TransactionId $stunReqObj.TransactionId } else { $null }
-                    $leakedInfo = if ($mapped) { 'mapped=' + $mapped } else { 'non-STUN/mismatched reply ' + $resp.Length + 'B' }
+            $testedStun = @()
+            foreach ($physNic in $physNics) {
+                $physIp = (Get-NetIPAddress -InterfaceIndex $physNic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress
+                if (-not $physIp) { continue }
+                $localEp = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse($physIp), 0)
+                $udp = New-Object System.Net.Sockets.UdpClient($localEp)
+                $udp.Client.ReceiveTimeout = 2000
+                $leakedStun = $false
+                $leakedInfo = ''
+                try {
+                    [void]$udp.Send($stunReqObj.Packet, $stunReqObj.Packet.Length, $stunTargetIp, 19302)
+                    $rem = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+                    $resp = $udp.Receive([ref]$rem)
+                    if ($resp -and $resp.Length -gt 0) {
+                        $leakedStun = $true
+                        $mapped = if (-not $stunLibMissing) { ConvertFrom-StunResponse -Packet $resp -TransactionId $stunReqObj.TransactionId } else { $null }
+                        $leakedInfo = if ($mapped) { 'mapped=' + $mapped } else { 'non-STUN/mismatched reply ' + $resp.Length + 'B' }
+                    }
                 }
+                catch { }
+                finally {
+                    $udp.Close()
+                }
+                if ($leakedStun) { throw ('WebRTC STUN UDP leak detected on physical NIC ' + $physNic.Name + ' (' + $physIp + ') -> ' + $stunTargetIp + ':19302 (' + $leakedInfo + ')') }
+                $testedStun += ($physNic.Name + '=' + $physIp)
             }
-            catch {
-                $msgStun = 'blocked/timed out on ' + $physIp + ' (' + $_.Exception.Message + ')'
-            }
-            finally {
-                $udp.Close()
-            }
-            if ($leakedStun) { throw ('WebRTC STUN UDP leak detected on physical NIC ' + $physIp + ' -> ' + $stunTargetIp + ':19302 (' + $leakedInfo + ')') }
+            if ($testedStun.Count -eq 0) { return 'SKIP - no physical IPv4' }
+            $msgStun = 'blocked/timed out on ' + ($testedStun -join ', ')
             $origin5157 = Find-WfpBlockOrigin -DestinationIP $stunTargetIp -Since $probeSince
             if ($origin5157) { $msgStun += '; WFP 5157 FilterOrigin=' + $origin5157 }
             $msgStun
@@ -905,6 +918,12 @@ if ($tunUp -and $ipMap.TunIps.Count -gt 0 -and $ipMap.PhysIps.Count -gt 0) {
                 ('phys_attempts=' + $physAttempts + ', dropped=' + $physDropped + ', escaped=0')
             }
         }
+        else {
+            Check 'DNS pktmon capture decoded (etl2txt)' { throw ('pktmon etl2txt did not produce ' + $capTxt) }
+        }
+    }
+    else {
+        Check 'DNS pktmon capture recorded (etl)' { throw ('pktmon did not produce ' + $etl) }
     }
     if (($script:fail -eq $failBeforeDns) -and (-not $KeepCaptures)) {
         Remove-Item -LiteralPath $capDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -912,7 +931,8 @@ if ($tunUp -and $ipMap.TunIps.Count -gt 0 -and $ipMap.PhysIps.Count -gt 0) {
 }
 else {
     W ''
-    W '--- 5. DNS capture skipped (TUN is off or single-IP state) ---'
+    W '--- 5. DNS capture ---'
+    Check 'DNS pktmon leak capture' { 'SKIP - TUN is off or missing dual TUN/physical IPv4 state' }
 }
 
 # ---------------------------------------------------------------- 6. proxy core direct egress

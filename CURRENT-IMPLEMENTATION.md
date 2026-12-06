@@ -1,9 +1,9 @@
-# AI-Net-Guard 实现方案与持续审查文档（v5.9.9 · 热点切换加速、事件风暴去抖与防漂移加固版）
+# AI-Net-Guard 实现方案与持续审查文档（v5.9.10 · 冻结期终审封板版）
 
 > 运行环境：Windows 11 24H2（PowerShell 5.1 & PowerShell 7.x 双引擎兼容）
 > 代理环境：v2rayN 7.x / Xray + sing-box + Mihomo（自动探测 v2rayN 安装路径或通过 `$env:V2RAYN_ROOT` / `-V2rayNRoot` 指定）
 > 节点同步：**v5.8.1 默认开启多内核自动同步**（支持 `sing-box` 多出站/hy2 `server_ports` 端口跳跃、双核心 DoH 伴生规则、域名周期刷新与旧 `/32` 路由清理）
-> 版本状态：**v5.9.9 热点切换加速、事件风暴去抖与防漂移加固版**（根除多核心伪漂移死循环、`Queue` 网络事件指纹去抖、最低跃点 `/32`/`/128` 宿主路由与切网域名缓存即时失效、TUN 物理网段碰撞重算、DHCPv6/NDP 内部规则分级与 GUI R26 校验对齐，详见 16.25）
+> 版本状态：**v5.9.10 冻结期终审封板版**（基于 Gemini + Claude + Qoder 国模双引擎交叉终审：收口断网/唤醒空网卡阻塞、+800 ms TUN 翻转完整收敛、双网卡同网关 `/32` 迁移、切热点清 DNS 缓存、CN 异常完整重建海外阻断、DoH `-Program` 绑定、SMHNR/NetBIOS 彻底回滚、GUI 只读探针防误删与自检防假绿，详见 16.26）
 > 默认部署目录：`C:\AI-Net-Guard`（内置 `backup\v54-migrated.flag` 零触控自迁移引擎）
 
 ---
@@ -939,3 +939,23 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
    - `gui/build.ps1` 移除 `payload.zip` 中冗余的根目录 `07-mode.ps1` 副本，仅保留 `scripts/07-mode.ps1` 单一入口。
    - 修复 `13-harden-acl.ps1`、`12-regression.ps1`（第 7 项损坏 geoip 演练假通过 `exit=99`）与 `watchdog.ps1` 中裸 `(if (` 调用触发 PowerShell `CommandNotFoundException` 的遗留缺陷。
 6. **双引擎门禁扩展（`tests/test-stun-ports.ps1`）**：新增第 27 节行为级与静态断言，覆盖 `Test-ShieldDriftFast`、`Test-EventCoalesceState`、`Parse-Ipv4RouteTableFast`、`Test-TunLocalAddressDrift`、DHCPv6/NDP 内部归类与自清理、GUI R26 校验对齐、裸 `(if (` 防退化检查及 P2 编解码/打包门禁，Windows PowerShell 5.1 与 PowerShell 7.7.0 双引擎均通过 **91/91 断言**。
+
+---
+
+### 16.26 v5.9.10：冻结期多模型交叉终审封板加固（2026-12-06）
+
+基于冻结前四模型交叉只读终审（Gemini 4 + Claude Opus 5.5 深度审计 + Qoder 国模 `Kimi-K3.1-Pro` / `Qwen4-Max` + 总控逐行核验），集中收口全部已核实的 P1 边界缺陷与低风险 P2 稳健性项，作为长期冻结封板基线：
+
+1. **热点切换 / 唤醒 / 延迟结算收敛补齐（`scripts/07-mode.ps1`）**：
+   - `Test-ShieldDriftFast` 在无活跃物理网卡（`$nicIds.Count -eq 0`）时返回 `$false`，消除断网/唤醒空网卡瞬间拉起 `15-webrtc-browser-shield.ps1` 造成的 3–6 s 锁阻塞。
+   - `+800 ms` late-settle 在 `$tunFlipped -and $tunUp` 时执行完整 `Ensure-Guard`（更新 `AI-Guard-Block-PhysicalIP-On-TUN` 与清理失效 TUN GUID），防止新指纹写入 `event-coalesce.meta` 吞掉后续 TUN-up 事件。
+   - `Parse-Ipv4RouteTableFast` 同时记录 `PrimaryInterfaceIp` 与 `/32` `Gateway@InterfaceIp`（`LiveHostRoutes`），解决有线/Wi-Fi 同网关时 `/32` 路由滞留；`New-NetRoute` / DNS / WebRTC 任一修复失败置 `$script:repairFailed = $true` 并跳过写 `event-coalesce.meta`；同物理网卡切热点（`$script:PhysicalNetworkChanged`）主动执行 `ipconfig.exe /flushdns`。
+2. **Fail-Closed 完整性、DoH 程序绑定、回滚与 GUI 只读探针（`07-mode.ps1`、`09-rollback.ps1`、`02-killswitch.ps1`、`14-apply-policy.ps1`、`15-webrtc-browser-shield.ps1`、`lib-foreign-block.ps1`、`18-route-stun-guard.ps1`、`gui/Services/SystemProbeService.cs`）**：
+   - CN 列表异常时先禁 `AI-Guard-Allow-CN` 并将本次 `AllowCnDirect` 降级为 `$false` 继续跑完 Sections 5–10（重建无 CN 豁免的 `AI-Guard-Block-Foreign-Physical`），再返回 Fail-Closed `exit 2`。
+   - `AI-Guard-Allow-DoH-Ali` 缺失重建时绑定活跃核心 `-Program` 并纳入稳态核查；`Resolve-DomainIpsSafe` 与 `02-killswitch.ps1` 统一走 `Test-GuardPublicNodeIpv4` 且完整解析 `$allNodeAddresses`。
+   - `09-rollback.ps1` 补全 `Dnscache\Parameters\DisableSmartNameResolution` 与每网卡 `NetBT\...\NetbiosOptions` 还原；11 个脚本统一默认 `$Root` 解析安装根目录；`SystemProbeService.LoadOrInferPolicy` 改为严格只读（绝不删 `backup\guard-policy.json`）。
+   - `15-webrtc-browser-shield.ps1` 改用原地 `Set-NetFirewallRule` 更新 `CoreSTUN` 并在 0 核心/写规则失败时返回非 0；`lib-foreign-block.ps1` 强制 `/8..32` 校验；`18-route-stun-guard.ps1` 恢复 `guiNDB.db` 改为临时文件 SHA-256 校验后替换并失败自动回退；`mKCP` UDP 范围改为 `1-65535`。
+3. **验证脚本防假绿（`scripts/12-regression.ps1`、`scripts/verify-leak-test.ps1`、`gui/MainWindow.xaml.cs`）**：
+   - `12-regression.ps1` 修复空节点 IP / 空前缀策略假通过、改为遍历全部活跃物理网卡执行直连/STUN 探针，并对 DNS `pktmon` 跳过/缺文件明确计入 `SKIP`/`FAIL`。
+   - `verify-leak-test.ps1` 新增连通性失败退出码 `3`，GUI 区分显示防泄漏通过但连通性异常提示。
+4. **双引擎门禁扩展（`tests/test-stun-ports.ps1`）**：新增第 28 节回归测试覆盖全部 `v5.9.10` 修复点。

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.9 - opt-in event-driven resident health monitor (zero polling CPU).
+    AI-Net-Guard v5.9.10 - opt-in event-driven resident health monitor (zero polling CPU).
 
 .DESCRIPTION
     The guard itself is static: opening/closing the proxy needs no firewall or
@@ -23,7 +23,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Root = $(if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\AI-Net-Guard' }),
+    [string]$Root = $(if ($PSScriptRoot) { if ((Split-Path -Leaf $PSScriptRoot) -ieq 'scripts') { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot } } else { 'C:\AI-Net-Guard' }),
     [string]$TunName = 'xray_tun',
     [int]$DebounceMs = 250,
     [int]$VerifyMinutes = 5

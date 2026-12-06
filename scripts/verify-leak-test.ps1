@@ -1,4 +1,4 @@
-# AI-Net-Guard Leak & Connectivity Verification Test (v5.9.9)
+# AI-Net-Guard Leak & Connectivity Verification Test (v5.9.10)
 #
 # .PARAMETER V2rayNRoot
 #   Optional. v2rayN install folder, used only to locate binConfigs\config.json for the
@@ -16,10 +16,12 @@ $ErrorActionPreference = 'Continue'
 #   0 = every check passed
 #   1 = at least one hard failure: a leak, a missing rule, or a STUN endpoint answering
 #   2 = nothing failed, but the decisive checks were undecidable (INCONCLUSIVE)
+#   3 = leak checks passed, but one or more expected datapath connectivity probes failed
 # Section 4b stays out of the total on purpose: identical egress addresses are ambiguous
 # by nature (both-direct and both-proxied look the same), so it can never decide the suite.
 $script:HardFail = 0
 $script:Unresolved = 0
+$script:ConnFail = 0
 
 Write-Host '===============================================================================' -ForegroundColor Cyan
 Write-Host '               AI-Net-Guard Post-Optimization Leak & Health Test               ' -ForegroundColor Cyan
@@ -138,15 +140,17 @@ if ($physNics.Count -gt 0) {
 Write-Host ''
 Write-Host '--- Proxy / TUN Datapath Check ---' -ForegroundColor Cyan
 $testUrls = @(
-    @{ Name = 'Domestic (Baidu)'; Url = 'https://www.baidu.com'; Expect = '200' },
-    @{ Name = 'Google (Overseas)'; Url = 'https://www.google.com/generate_204'; Expect = '204' },
-    @{ Name = 'OpenAI API'; Url = 'https://api.openai.com'; Expect = '421' },
-    @{ Name = 'Anthropic Claude'; Url = 'https://api.anthropic.com'; Expect = '404' }
+    @{ Name = 'Domestic (Baidu)'; Url = 'https://www.baidu.com'; Expect = '200'; Domestic = $true },
+    @{ Name = 'Google (Overseas)'; Url = 'https://www.google.com/generate_204'; Expect = '204'; Domestic = $false },
+    @{ Name = 'OpenAI API'; Url = 'https://api.openai.com'; Expect = '421'; Domestic = $false },
+    @{ Name = 'Anthropic Claude'; Url = 'https://api.anthropic.com'; Expect = '404'; Domestic = $false }
 )
 
+$hasActiveTun = ($activeTuns.Count -gt 0)
 foreach ($t in $testUrls) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $status = 'TIMEOUT'
+    $gotHttp = $false
     try {
         $req = [System.Net.HttpWebRequest]::Create($t.Url)
         $req.Proxy = $null
@@ -154,15 +158,23 @@ foreach ($t in $testUrls) {
         $req.AllowAutoRedirect = $false
         $resp = $req.GetResponse()
         $status = [string][int]$resp.StatusCode
+        $gotHttp = $true
         $resp.Close()
     } catch [System.Net.WebException] {
         if ($_.Exception.Response) {
             $status = [string][int]$_.Exception.Response.StatusCode
+            $gotHttp = $true
         } else {
             $status = $_.Exception.Status.ToString()
         }
     }
-    $color = if ($status -eq $t.Expect) { 'Green' } else { 'Yellow' }
+    $okProbe = ($status -eq $t.Expect) -or ($gotHttp -and ($status -match '^[234]\d\d$'))
+    if (-not $okProbe) {
+        if ($t.Domestic -or $hasActiveTun) {
+            $script:ConnFail++
+        }
+    }
+    $color = if ($status -eq $t.Expect) { 'Green' } elseif ($okProbe) { 'Cyan' } else { 'Yellow' }
     Write-Host ('{0,-22}: Status={1,-8} (Elapsed: {2} ms)' -f $t.Name, $status, $sw.ElapsedMilliseconds) -ForegroundColor $color
 }
 
@@ -506,6 +518,11 @@ if ($script:Unresolved -gt 0) {
     Write-Host 'RESULT: INCONCLUSIVE - nothing failed, but the decisive check could not decide' -ForegroundColor Yellow
     Write-Host 'Verification completed.' -ForegroundColor Cyan
     exit 2
+}
+if ($script:ConnFail -gt 0) {
+    Write-Host ('RESULT: CONNECTIVITY FAILED (' + $script:ConnFail + ' datapath probe(s) unreachable; leak checks passed)') -ForegroundColor Yellow
+    Write-Host 'Verification completed.' -ForegroundColor Cyan
+    exit 3
 }
 if ($guard.Caveat -gt 0) {
     # Deliberately no "no leak" wording. What this run measured is: five endpoints, silent,

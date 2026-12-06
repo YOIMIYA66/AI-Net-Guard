@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.9 - step 1: DNS, IPv6/IPv4-precedence, SMHNR, and NTP hardening.
+    AI-Net-Guard v5.9.10 - step 1: DNS, IPv6/IPv4-precedence, SMHNR, and NTP hardening.
 
 .DESCRIPTION
     Prepares Windows networking for the v5.1 static guard:
@@ -31,7 +31,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Root = $(if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\AI-Net-Guard' }),
+    [string]$Root = $(if ($PSScriptRoot) { if ((Split-Path -Leaf $PSScriptRoot) -ieq 'scripts') { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot } } else { 'C:\AI-Net-Guard' }),
     [Alias('DohServer')]
     [string]$DnsServer = '223.5.5.5',
     [string]$DohTemplate = '',

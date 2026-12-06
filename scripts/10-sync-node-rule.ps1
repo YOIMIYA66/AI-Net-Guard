@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.9 - maintenance: re-sync node allow rule after switching proxy node or core.
+    AI-Net-Guard v5.9.10 - maintenance: re-sync node allow rule after switching proxy node or core.
 
 .DESCRIPTION
     Note: In v5.4, 07-mode.ps1 automatically syncs AI-Guard-Allow-Node-TCP/UDP
@@ -367,7 +367,7 @@ if ($xNode) {
     $alpn = @($xNode.streamSettings.tlsSettings.alpn) + @($xNode.streamSettings.realitySettings.alpn)
     if ($network -match '(?i)quic|kcp|hysteria|wireguard' -or $proto -match '(?i)hysteria|wireguard' -or ($alpn -contains 'h3')) { $udp = $true }
     $baseTcpPorts = @($port)
-    if ($udp) { $baseUdpPorts = if ($network -match '(?i)kcp') { @('0-65535') } else { @($port) } }
+    if ($udp) { $baseUdpPorts = if ($network -match '(?i)kcp') { @('1-65535') } else { @($port) } }
 }
 else {
     $sList = @($cfg.outbounds | Where-Object { $_.type -in @('hysteria2', 'hysteria', 'tuic', 'vless', 'vmess', 'trojan', 'shadowsocks', 'wireguard', 'anytls', 'socks', 'http') })

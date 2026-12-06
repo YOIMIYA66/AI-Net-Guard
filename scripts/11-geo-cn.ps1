@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.9 - regenerate cn-ipv4.txt from v2rayN's own geoip data.
+    AI-Net-Guard v5.9.10 - regenerate cn-ipv4.txt from v2rayN's own geoip data.
 
 .DESCRIPTION
     Reads the same geoip database that v2rayN's "bypass mainland China"
@@ -23,7 +23,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Root = $(if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\AI-Net-Guard' }),
+    [string]$Root = $(if ($PSScriptRoot) { if ((Split-Path -Leaf $PSScriptRoot) -ieq 'scripts') { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot } } else { 'C:\AI-Net-Guard' }),
     [string]$V2rayNRoot = '',
     [string]$GeoFile = '',
     [string]$OutFile = '',

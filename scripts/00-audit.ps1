@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.9 - step 0: read-only audit (run as Administrator).
+    AI-Net-Guard v5.9.10 - step 0: read-only audit (run as Administrator).
 
 .DESCRIPTION
     Collects every fact the kill-switch / DNS-leak plan depends on:
@@ -15,7 +15,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Root = $(if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\AI-Net-Guard' }),
+    [string]$Root = $(if ($PSScriptRoot) { if ((Split-Path -Leaf $PSScriptRoot) -ieq 'scripts') { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot } } else { 'C:\AI-Net-Guard' }),
     [string]$V2rayNRoot = '',
     [switch]$Deep
 )

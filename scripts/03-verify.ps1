@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.9 - step 3: comprehensive verification (run as Administrator).
+    AI-Net-Guard v5.9.10 - step 3: comprehensive verification (run as Administrator).
 
 .DESCRIPTION
     Verifies both static configuration invariants and live network behaviour for
-    AI-Net-Guard v5.9.9 (works in both TUN-ON and TUN-OFF states, multi-core aware,
+    AI-Net-Guard v5.9.10 (works in both TUN-ON and TUN-OFF states, multi-core aware,
     bypasses HKCU HTTP proxy to test the real kernel WFP/TUN datapath, and
     auto-cleans temporary WFP XML dumps unless -KeepCaptures is passed).
 
@@ -19,7 +19,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Root = $(if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\AI-Net-Guard' }),
+    [string]$Root = $(if ($PSScriptRoot) { if ((Split-Path -Leaf $PSScriptRoot) -ieq 'scripts') { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot } } else { 'C:\AI-Net-Guard' }),
     [string]$V2rayNRoot = '',
     [string]$TunName = 'xray_tun',
     [Alias('DohServer')]
@@ -193,7 +193,7 @@ function Get-FirewallRuleStates {
 
 Assert-Admin
 Write-Host ''
-Write-Host 'AI-Net-Guard v5.9.9 verification' -ForegroundColor Cyan
+Write-Host 'AI-Net-Guard v5.9.10 verification' -ForegroundColor Cyan
 Write-Host ''
 
 $ruleStates = Get-FirewallRuleStates

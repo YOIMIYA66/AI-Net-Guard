@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.9 - step 16: purge leftover browser residue (DCBrowser / Firefox).
+    AI-Net-Guard v5.9.10 - step 16: purge leftover browser residue (DCBrowser / Firefox).
 
 .DESCRIPTION
     02-killswitch.ps1 / 07-mode.ps1 / 15-webrtc-browser-shield.ps1 only harden the
@@ -52,7 +52,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Root = $(if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\AI-Net-Guard' }),
+    [string]$Root = $(if ($PSScriptRoot) { if ((Split-Path -Leaf $PSScriptRoot) -ieq 'scripts') { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot } } else { 'C:\AI-Net-Guard' }),
     [switch]$Apply,
     [switch]$DryRun,
     [switch]$Verify,

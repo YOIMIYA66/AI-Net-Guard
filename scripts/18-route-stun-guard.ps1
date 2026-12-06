@@ -627,25 +627,57 @@ if ($Restore) {
     Say ('[+] pre-restore snapshot: ' + $preFile) 'DarkGray'
     Say ('    sha256   : ' + $preSha + '  (identical to the live database)') 'DarkGray'
 
-    try { Copy-Item -LiteralPath $src -Destination $liveDb -Force }
+    $srcSha = Get-FileSha $src
+    $tmpRestore = $liveDb + '.restore-tmp.' + $PID
+    try {
+        Copy-Item -LiteralPath $src -Destination $tmpRestore -Force
+        $tmpSha = Get-FileSha $tmpRestore
+        if (-not $srcSha -or -not $tmpSha -or $srcSha -ne $tmpSha) {
+            Remove-Item -LiteralPath $tmpRestore -Force -ErrorAction SilentlyContinue
+            Say '[!] staged restore copy failed SHA-256 verification - restore aborted, live database untouched' 'Red'
+            Say ('    backup   : ' + $srcSha) 'DarkGray'
+            Say ('    staged   : ' + $tmpSha) 'DarkGray'
+            exit 3
+        }
+        [System.IO.File]::Copy($tmpRestore, $liveDb, $true)
+        Remove-Item -LiteralPath $tmpRestore -Force -ErrorAction SilentlyContinue
+    }
     catch {
-        Say '[!] cannot write guiNDB.db - a core process still holds it' 'Red'
+        Remove-Item -LiteralPath $tmpRestore -Force -ErrorAction SilentlyContinue
+        Say '[!] failed while replacing guiNDB.db - attempting automatic rollback from pre-restore snapshot' 'Red'
         Say ('    ' + $_.Exception.Message) 'DarkGray'
-        Say ('    the live database was not modified; snapshot at ' + $preFile) 'DarkGray'
+        $curAfterErr = Get-FileSha $liveDb
+        if ($curAfterErr -ne $liveBefore) {
+            try {
+                [System.IO.File]::Copy($preFile, $liveDb, $true)
+                Say ('    auto-restored original live database from ' + $preFile) 'Yellow'
+            }
+            catch {
+                Say ('    [!] auto-rollback also failed; manually copy ' + $preFile + ' -> ' + $liveDb) 'Red'
+            }
+        }
+        else {
+            Say ('    live database SHA-256 unchanged; snapshot at ' + $preFile) 'DarkGray'
+        }
         exit 2
     }
-    Say '[+] copied backup over the live database' 'Green'
+    Say '[+] atomically staged and verified backup over the live database' 'Green'
 
     # Whole-file identity first: the restore is a file copy, so the bytes must be equal.
     # The per-rule comparison below says the rules match; this says the file does.
-    $srcSha = Get-FileSha $src
     $liveAfter = Get-FileSha $liveDb
     if (-not $srcSha -or -not $liveAfter -or $srcSha -ne $liveAfter) {
-        Say '[!] restored file is not byte-identical to the backup - restore FAILED' 'Red'
+        Say '[!] restored file is not byte-identical to the backup - auto-restoring pre-restore snapshot' 'Red'
         Say ('    backup   : ' + $srcSha) 'DarkGray'
         Say ('    live     : ' + $liveAfter) 'DarkGray'
-        Say ('    pre-restore snapshot : ' + $preFile) 'DarkGray'
-        Say ('    to go back: copy that file over ' + $liveDb) 'Yellow'
+        try {
+            [System.IO.File]::Copy($preFile, $liveDb, $true)
+            Say ('    auto-restored original live database from ' + $preFile) 'Yellow'
+        }
+        catch {
+            Say ('    pre-restore snapshot : ' + $preFile) 'DarkGray'
+            Say ('    to go back: copy that file over ' + $liveDb) 'Yellow'
+        }
         exit 3
     }
 

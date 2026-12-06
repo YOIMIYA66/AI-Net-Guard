@@ -1382,6 +1382,96 @@ c.commit(); c.close()
         }
         Assert-True 'No script uses bare (if (...) after & or -File (prevents CommandNotFoundException / false-pass exit=99)' `
             ($bareIfHits.Count -eq 0) ($bareIfHits -join ', ')
+
+        # 28. Pre-freeze v5.9.10 multi-model audit fixes
+        Write-Host ' '
+        Write-Host '--- 28. Pre-freeze v5.9.10 hardening regressions ---' -ForegroundColor Cyan
+
+        # 28a. Parse-Ipv4RouteTableFast tracks PrimaryInterfaceIp + LiveHostRoutes (same-GW dual-NIC migration)
+        $sameGwLines = @(
+            '          0.0.0.0          0.0.0.0         On-link        172.18.0.1      0',
+            '          0.0.0.0          0.0.0.0      192.168.1.1    192.168.1.10      5',
+            '          0.0.0.0          0.0.0.0      192.168.1.1    192.168.1.20     35',
+            '     203.0.113.10  255.255.255.255      192.168.1.1    192.168.1.20     36'
+        )
+        $sameGwParsed = Parse-Ipv4RouteTableFast -RouteLines $sameGwLines `
+            -ActivePhysGws @('192.168.1.1') `
+            -ActivePhysIps @('192.168.1.10', '192.168.1.20') `
+            -ActiveTunIps @('172.18.0.1')
+        $sameGwOk = ($sameGwParsed.PrimaryGateway -eq '192.168.1.1') -and `
+            ($sameGwParsed.PrimaryInterfaceIp -eq '192.168.1.10') -and `
+            ($sameGwParsed.LiveHostRoutes['203.0.113.10'][0] -eq '192.168.1.1@192.168.1.20') -and `
+            ($sameGwParsed.LiveHostRoutes['203.0.113.10'][0] -ne ($sameGwParsed.PrimaryGateway + '@' + $sameGwParsed.PrimaryInterfaceIp))
+        Assert-True 'Parse-Ipv4RouteTableFast distinguishes interface IP when two active NICs share the same gateway' `
+            $sameGwOk ('primary=' + $sameGwParsed.PrimaryGateway + '@' + $sameGwParsed.PrimaryInterfaceIp)
+
+        # 28b. 07-mode.ps1 P1 fixes: empty-NIC shield skip, late-settle tunFlipped full Ensure-Guard, public IPv4 validation,
+        #      CN-invalid Foreign-Physical rebuild, DoH-Ali -Program bind, repairFailed coalesce gate, physical-net DNS flush
+        $v5910ModeOk = ($mode07Updated -match 'if \(\$nicIds\.Count -eq 0\) \{ return \$false \}') -and `
+            ($mode07Updated -match 'if \(\$netLateChanged -or \(\$tunFlipped -and \$tunUp\)\)') -and `
+            ($mode07Updated -match 'Test-GuardPublicNodeIpv4 -IpStr \$d') -and `
+            ($mode07Updated -match 'Test-GuardPublicNodeIpv4 -IpStr \$ipText') -and `
+            ($mode07Updated -match 'Test-GuardPublicNodeIpv4 -IpStr \$cleanRa') -and `
+            ($mode07Updated -match 'if \(\$cnListInvalid\) \{ return \$null \}') -and `
+            ($mode07Updated -match 'Resolve-CoreExecutablePath -PreferredCore') -and `
+            ($mode07Updated -match '\$dohAppExact') -and `
+            ($mode07Updated -match 'if \(\$dnsChanged -or \$script:PhysicalNetworkChanged\)') -and `
+            ($mode07Updated -match '\(-not \$script:repairFailed\)') -and `
+            ($mode07Updated -notmatch "'0-65535'")
+        Assert-True '07-mode.ps1 wires all v5.9.10 hotspot, fail-closed, DoH-Program, DNS-flush, and repair-error fixes' `
+            $v5910ModeOk '07-mode.ps1 v5.9.10 wiring check failed'
+
+        # 28c. 09-rollback.ps1 restores SmartNameResolutionService and NetBT NetbiosOptions
+        $rbV5910Ok = ($rollback -match 'SmartNameResolutionService') -and `
+            ($rollback -match 'SmartNameResolutionPolicy') -and `
+            ($rollback -match 'NetBT\\Parameters\\Interfaces') -and `
+            ($rollback -match 'NetbiosOptions')
+        Assert-True '09-rollback.ps1 restores captured SMHNR service key and per-interface NetBIOS state' `
+            $rbV5910Ok '09-rollback.ps1 SMHNR/NetBIOS restore missing'
+
+        # 28d. All scripts under scripts\ resolve parent $Root when located in scripts\
+        $badRootScripts = New-Object System.Collections.Generic.List[string]
+        foreach ($sf in @(Get-ChildItem -LiteralPath (Join-Path $repo 'scripts') -Filter '*.ps1' -File)) {
+            $sTxt = [System.IO.File]::ReadAllText($sf.FullName, [System.Text.Encoding]::UTF8)
+            if ($sTxt -match '\[string\]\$Root\s*=\s*\$\(if\s*\(\$PSScriptRoot\)\s*\{\s*\$PSScriptRoot\s*\}') {
+                $badRootScripts.Add($sf.Name)
+            }
+        }
+        Assert-True 'All scripts under scripts\ resolve parent install directory instead of scripts\ as default $Root' `
+            ($badRootScripts.Count -eq 0) ($badRootScripts -join ', ')
+
+        # 28e. 02-killswitch, 15-webrtc-browser-shield, lib-foreign-block, 18-route-stun-guard hardening
+        $shield15Raw = [System.IO.File]::ReadAllText((Join-Path $repo 'scripts\15-webrtc-browser-shield.ps1'), [System.Text.Encoding]::UTF8)
+        $libFbRaw = [System.IO.File]::ReadAllText((Join-Path $repo 'scripts\lib-foreign-block.ps1'), [System.Text.Encoding]::UTF8)
+        $stun18Raw = [System.IO.File]::ReadAllText((Join-Path $repo 'scripts\18-route-stun-guard.ps1'), [System.Text.Encoding]::UTF8)
+        $ksV5910Ok = ($ks02Raw -match 'function Resolve-InstallNodeAddress') -and `
+            ($ks02Raw -match '\$allNodeAddresses = \$resolvedAllAddrs') -and `
+            ($ks02Raw -match "'-Root', \`$Root") -and `
+            ($ks02Raw -notmatch "'0-65535'") -and `
+            ($sync10Updated -notmatch "'0-65535'")
+        $shield15Ok = ($shield15Raw -match 'Set-NetFirewallRule -InputObject \$exists -Program \$c\.Exe') -and `
+            ($shield15Raw -match 'if \(\$cores\.Count -eq 0\).*exit 2') -and `
+            ($shield15Raw -match 'if \(\$applyFailed\).*exit 1')
+        $fbAnd18Ok = ($libFbRaw -match '\$pl -ge 8 -and \$pl -le 32') -and `
+            ($stun18Raw -match '\.restore-tmp\.') -and `
+            ($stun18Raw -match 'auto-restored original live database')
+        Assert-True '02-killswitch resolves all node domains, 15-shield uses in-place update + strict exit codes, lib-foreign-block enforces /8..32, 18-stun stages restore' `
+            ($ksV5910Ok -and $shield15Ok -and $fbAnd18Ok) ('ks=' + $ksV5910Ok + ' s15=' + $shield15Ok + ' fb18=' + $fbAnd18Ok)
+
+        # 28f. 12-regression, verify-leak-test, MainWindow, and read-only GUI SystemProbeService.LoadOrInferPolicy
+        $reg12Raw = [System.IO.File]::ReadAllText((Join-Path $repo 'scripts\12-regression.ps1'), [System.Text.Encoding]::UTF8)
+        $leakRaw = [System.IO.File]::ReadAllText((Join-Path $repo 'scripts\verify-leak-test.ps1'), [System.Text.Encoding]::UTF8)
+        $mwRaw = [System.IO.File]::ReadAllText((Join-Path $repo 'gui\MainWindow.xaml.cs'), [System.Text.Encoding]::UTF8)
+        $verifGuiOk = ($reg12Raw -match 'missing prefix policy entry') -and `
+            ($reg12Raw -match 'could not resolve expected proxy node IP') -and `
+            ($reg12Raw -match 'foreach \(\$physNic in \$physNics\)') -and `
+            ($reg12Raw -match "Check 'DNS pktmon leak capture'") -and `
+            ($leakRaw -match '\$script:ConnFail') -and `
+            ($leakRaw -match 'exit 3') -and `
+            ($mwRaw -match 'else if \(code == 3\)') -and `
+            ($probeSvcRaw -notmatch 'File\.Delete\(stalePolicyPath\)')
+        Assert-True '12-regression & verify-leak-test close false-green paths and SystemProbeService.LoadOrInferPolicy never deletes guard-policy.json' `
+            $verifGuiOk 'verification/GUI v5.9.10 check failed'
     }
     finally {
         Remove-Item -LiteralPath $tmpDbDir -Recurse -Force -ErrorAction SilentlyContinue

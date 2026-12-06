@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.9.9 - shared helper for explicit physical-NIC foreign IPv4 and IPv6 block rules
+# AI-Net-Guard v5.9.10 - shared helper for explicit physical-NIC foreign IPv4 and IPv6 block rules
 # Pure ASCII script. Dot-sourced by 02-killswitch.ps1, 07-mode.ps1, 10-sync-node-rule.ps1, 14-apply-policy.ps1.
 #
 # Why this exists:
@@ -174,7 +174,13 @@ function Sync-ForeignPhysicalBlockRule {
 
     $cnPrefixes = @()
     if ($AllowCnDirect -and (Test-Path -LiteralPath $cnFile)) {
-        $cnPrefixes = @([System.IO.File]::ReadAllLines($cnFile) | Where-Object { $_ -and (-not $_.StartsWith('#')) -and ($_ -match '^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$') })
+        $cnPrefixes = @([System.IO.File]::ReadAllLines($cnFile) | Where-Object {
+                if (-not $_ -or $_.StartsWith('#')) { return $false }
+                $ln = $_.Trim()
+                if ($ln -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})/(\d{1,2})$') { return $false }
+                $o1 = [int]$matches[1]; $o2 = [int]$matches[2]; $o3 = [int]$matches[3]; $o4 = [int]$matches[4]; $pl = [int]$matches[5]
+                return ($o1 -le 255 -and $o2 -le 255 -and $o3 -le 255 -and $o4 -le 255 -and $pl -ge 8 -and $pl -le 32)
+            })
     }
 
     $ranges = Get-ForeignComplementRanges -CnPrefixes $cnPrefixes -NodeIps $nodeClean -AllowLan $AllowLan -AllowNcsi $AllowNcsi

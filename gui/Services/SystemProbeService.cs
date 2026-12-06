@@ -245,14 +245,10 @@ namespace AiNetGuard.Gui.Services
 
         public static GuardPolicy LoadOrInferPolicy(string installRoot, LiveSystemSnapshot snap)
         {
-            // If system is not currently deployed (e.g. after uninstall / rollback), show all switches as OFF
+            // Keep policy probing/loading strictly read-only: never delete backup\guard-policy.json
+            // here, because a transient probe exception would otherwise destroy the canonical policy.
             if (snap != null && !snap.IsDeployed)
             {
-                string stalePolicyPath = Path.Combine(installRoot, @"backup\guard-policy.json");
-                if (File.Exists(stalePolicyPath))
-                {
-                    try { File.Delete(stalePolicyPath); } catch { }
-                }
                 return GuardPolicy.CreateDisabled(snap.DetectedV2rayNRoot ?? "");
             }
 

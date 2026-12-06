@@ -581,6 +581,7 @@ foreach ($n in $stockIpRules) {
 #    program, any port) outranks the program-less AI-Guard-Block-WebRTC-UDP, so a CN STUN
 #    server still answers with the real ISP address.  A Program-scoped block is the more
 #    specific filter and wins that comparison.
+$applyFailed = $false
 foreach ($c in $cores) {
     foreach ($proto in @('UDP', 'TCP')) {
         $name = 'AI-Guard-Block-WebRTC-' + $c.Tag + '-CoreSTUN-' + $proto
@@ -600,15 +601,35 @@ foreach ($c in $cores) {
             }
         }
         if (-not $needFix) { Say ('  ok      {0}' -f $name) 'DarkGray'; continue }
-        if ($exists) { Remove-NetFirewallRule -Name $name -ErrorAction SilentlyContinue }
-        New-NetFirewallRule -Name $name -DisplayName $name -Direction Outbound -Action Block `
-            -Protocol $proto -Program $c.Exe -RemotePort $stunPorts -InterfaceAlias $physNames `
-            -Profile Any -Enabled True -Group 'AI-Net-Guard' `
-            -Description ('Block STUN/TURN ' + $proto + ' from the tunnel core on physical NICs (a CN-resident STUN server reached through geoip:cn -> direct would otherwise return the real ISP address).') | Out-Null
-        Reset-RuleCache
         $verb = if ($exists) { 'updated' } else { 'created' }
-        Say ('  {0} {1} -> {2}' -f $verb, $name, $c.Exe) 'Green'
-        $changed++
+        try {
+            if ($exists) {
+                try {
+                    Set-NetFirewallRule -InputObject $exists -Program $c.Exe -RemotePort $stunPorts -InterfaceAlias $physNames `
+                        -Action Block -Profile Any -Enabled True -ErrorAction Stop
+                }
+                catch {
+                    Remove-NetFirewallRule -Name $name -ErrorAction SilentlyContinue
+                    New-NetFirewallRule -Name $name -DisplayName $name -Direction Outbound -Action Block `
+                        -Protocol $proto -Program $c.Exe -RemotePort $stunPorts -InterfaceAlias $physNames `
+                        -Profile Any -Enabled True -Group 'AI-Net-Guard' -ErrorAction Stop `
+                        -Description ('Block STUN/TURN ' + $proto + ' from the tunnel core on physical NICs (a CN-resident STUN server reached through geoip:cn -> direct would otherwise return the real ISP address).') | Out-Null
+                }
+            }
+            else {
+                New-NetFirewallRule -Name $name -DisplayName $name -Direction Outbound -Action Block `
+                    -Protocol $proto -Program $c.Exe -RemotePort $stunPorts -InterfaceAlias $physNames `
+                    -Profile Any -Enabled True -Group 'AI-Net-Guard' -ErrorAction Stop `
+                    -Description ('Block STUN/TURN ' + $proto + ' from the tunnel core on physical NICs (a CN-resident STUN server reached through geoip:cn -> direct would otherwise return the real ISP address).') | Out-Null
+            }
+            Reset-RuleCache
+            Say ('  {0} {1} -> {2}' -f $verb, $name, $c.Exe) 'Green'
+            $changed++
+        }
+        catch {
+            Say ('  [err]   {0}: {1}' -f $name, $_.Exception.Message) 'Red'
+            $applyFailed = $true
+        }
     }
 }
 if ($cores.Count -eq 0) {
@@ -636,6 +657,8 @@ else {
 
 Say ' '
 if ($DryRun) { Say 'dry run complete - nothing changed.' 'Yellow'; exit 0 }
+if ($applyFailed) { Say 'browser shield apply failed for one or more rules.' 'Red'; exit 1 }
+if ($cores.Count -eq 0) { Say 'browser shield incomplete: no proxy core found (CoreSTUN not applied).' 'Red'; exit 2 }
 if ($changed -eq 0) { Say 'browser shield already in sync (0 changes).' 'Green' }
 else { Say ('browser shield applied ({0} change(s)).' -f $changed) 'Green' }
 exit 0

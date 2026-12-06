@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.9 - acceptance test: does xray.exe's own "direct" outbound
+    AI-Net-Guard v5.9.10 - acceptance test: does xray.exe's own "direct" outbound
     bypass the node allow list? (run as Administrator, AFTER 02-killswitch.ps1)
 
 .DESCRIPTION
@@ -27,7 +27,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Root = $(if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\AI-Net-Guard' }),
+    [string]$Root = $(if ($PSScriptRoot) { if ((Split-Path -Leaf $PSScriptRoot) -ieq 'scripts') { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot } } else { 'C:\AI-Net-Guard' }),
     [string]$V2rayNRoot = '',
     [int]$Seconds = 60,
     [string[]]$NodePorts = @()

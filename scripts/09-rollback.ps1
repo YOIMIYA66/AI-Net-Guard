@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.9.9 - rollback & baseline restore (100% thorough uninstaller)
+# AI-Net-Guard v5.9.10 - rollback & baseline restore (100% thorough uninstaller)
 [CmdletBinding()]
 param(
     [string]$Root = 'C:\AI-Net-Guard',
@@ -24,7 +24,7 @@ function Log ($msg) {
 }
 
 $DohServer = '223.5.5.5'
-Log ('AI-Net-Guard v5.9.9 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
+Log ('AI-Net-Guard v5.9.10 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
 Log ('user: ' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
 
 # ------------------------------------------------------------------ admin check
@@ -415,20 +415,34 @@ catch {
     Log ('ERROR restoring NTP server: ' + $_.Exception.Message)
 }
 
-# ------------------------------------------------------------------ 6. LLMNR, mDNS & SMHNR policy removal
+# ------------------------------------------------------------------ 6. LLMNR, mDNS, SMHNR & NetBIOS restoration
 try {
     $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient'
     if (Test-Path -LiteralPath $key) {
-        if ($null -ne (Get-ItemProperty -LiteralPath $key -Name 'EnableMulticast' -ErrorAction SilentlyContinue)) {
+        if ($dnsBackup -and ($dnsBackup.PSObject.Properties.Name -contains 'Llmnr') -and $null -ne $dnsBackup.Llmnr) {
+            New-ItemProperty -Path $key -Name 'EnableMulticast' -Value ([int]$dnsBackup.Llmnr) -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+        }
+        elseif ($null -ne (Get-ItemProperty -LiteralPath $key -Name 'EnableMulticast' -ErrorAction SilentlyContinue)) {
             Remove-ItemProperty -Path $key -Name 'EnableMulticast' -ErrorAction Stop
         }
-        if ($null -ne (Get-ItemProperty -LiteralPath $key -Name 'DisableSmartNameResolution' -ErrorAction SilentlyContinue)) {
+        if ($dnsBackup -and ($dnsBackup.PSObject.Properties.Name -contains 'SmartNameResolutionPolicy') -and $null -ne $dnsBackup.SmartNameResolutionPolicy) {
+            New-ItemProperty -Path $key -Name 'DisableSmartNameResolution' -Value ([int]$dnsBackup.SmartNameResolutionPolicy) -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+        }
+        elseif ($null -ne (Get-ItemProperty -LiteralPath $key -Name 'DisableSmartNameResolution' -ErrorAction SilentlyContinue)) {
             Remove-ItemProperty -Path $key -Name 'DisableSmartNameResolution' -ErrorAction Stop
         }
-        Log 'removed LLMNR & SMHNR group policies (Windows defaults restored)'
+        Log 'restored LLMNR & SMHNR group policies'
     }
     $svcKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters'
     if (Test-Path -LiteralPath $svcKey) {
+        if ($dnsBackup -and ($dnsBackup.PSObject.Properties.Name -contains 'SmartNameResolutionService') -and $null -ne $dnsBackup.SmartNameResolutionService) {
+            New-ItemProperty -Path $svcKey -Name 'DisableSmartNameResolution' -Value ([int]$dnsBackup.SmartNameResolutionService) -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+            Log ('restored Dnscache DisableSmartNameResolution: ' + $dnsBackup.SmartNameResolutionService)
+        }
+        elseif ($null -ne (Get-ItemProperty -LiteralPath $svcKey -Name 'DisableSmartNameResolution' -ErrorAction SilentlyContinue)) {
+            Remove-ItemProperty -Path $svcKey -Name 'DisableSmartNameResolution' -ErrorAction Stop
+            Log 'removed Dnscache DisableSmartNameResolution (Windows SMHNR default restored)'
+        }
         if ($dnsBackup -and ($dnsBackup.PSObject.Properties.Name -contains 'MdnsEnabled') -and $null -ne $dnsBackup.MdnsEnabled) {
             New-ItemProperty -Path $svcKey -Name 'EnableMDNS' -Value ([int]$dnsBackup.MdnsEnabled) -PropertyType DWord -Force -ErrorAction Stop | Out-Null
             Log ('restored Dnscache EnableMDNS: ' + $dnsBackup.MdnsEnabled)
@@ -437,6 +451,30 @@ try {
             Remove-ItemProperty -Path $svcKey -Name 'EnableMDNS' -ErrorAction Stop
             Log 'removed Dnscache EnableMDNS (Windows mDNS default restored)'
         }
+    }
+    if ($dnsBackup -and ($dnsBackup.PSObject.Properties.Name -contains 'Netbios') -and $dnsBackup.Netbios) {
+        foreach ($nb in @($dnsBackup.Netbios)) {
+            if (-not $nb -or -not $nb.Key) { continue }
+            $nbk = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces\' + $nb.Key
+            if (Test-Path -LiteralPath $nbk) {
+                if ($null -eq $nb.NetbiosOptions) {
+                    Remove-ItemProperty -Path $nbk -Name 'NetbiosOptions' -ErrorAction SilentlyContinue
+                }
+                else {
+                    New-ItemProperty -Path $nbk -Name 'NetbiosOptions' -Value ([int]$nb.NetbiosOptions) -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+                }
+            }
+        }
+        Log 'restored per-interface NetBT NetbiosOptions from backup'
+    }
+    else {
+        Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces' -ErrorAction SilentlyContinue | ForEach-Object {
+            $curNb = (Get-ItemProperty -LiteralPath $_.PSPath -Name 'NetbiosOptions' -ErrorAction SilentlyContinue).NetbiosOptions
+            if ($curNb -eq 2) {
+                New-ItemProperty -Path $_.PSPath -Name 'NetbiosOptions' -Value 0 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
+            }
+        }
+        Log 'restored default NetBT NetbiosOptions (fallback)'
     }
 }
 catch {

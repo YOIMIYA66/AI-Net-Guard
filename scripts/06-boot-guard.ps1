@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.9 - cross-reboot safety net for the restart drill.
+    AI-Net-Guard v5.9.10 - cross-reboot safety net for the restart drill.
 
 .DESCRIPTION
     After 08-commit.ps1 the normal auto-rollback task is gone, which is what
@@ -27,7 +27,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Root = $(if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\AI-Net-Guard' }),
+    [string]$Root = $(if ($PSScriptRoot) { if ((Split-Path -Leaf $PSScriptRoot) -ieq 'scripts') { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot } } else { 'C:\AI-Net-Guard' }),
     [switch]$Arm,
     [switch]$Remove,
     [switch]$Status,

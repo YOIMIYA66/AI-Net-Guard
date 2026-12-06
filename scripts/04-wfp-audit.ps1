@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.9 - step 0b: audit Xray's WFP filters and prove/disprove
+    AI-Net-Guard v5.9.10 - step 0b: audit Xray's WFP filters and prove/disprove
     whether xray.exe is exempt from Windows Firewall blocks (run as Administrator).
 
 .DESCRIPTION
@@ -29,7 +29,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Root = $(if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\AI-Net-Guard' }),
+    [string]$Root = $(if ($PSScriptRoot) { if ((Split-Path -Leaf $PSScriptRoot) -ieq 'scripts') { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot } } else { 'C:\AI-Net-Guard' }),
     [int]$CaptureSeconds = 0,
     [switch]$KeepCaptures
 )

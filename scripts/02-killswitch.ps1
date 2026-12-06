@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.9 - step 2: static default-deny firewall + CN & TUN allowlist.
+    AI-Net-Guard v5.9.10 - step 2: static default-deny firewall + CN & TUN allowlist.
 
 .DESCRIPTION
     Configures Windows Defender Firewall for the v5.1 zero-switch static guard:
@@ -36,7 +36,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Root = $(if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\AI-Net-Guard' }),
+    [string]$Root = $(if ($PSScriptRoot) { if ((Split-Path -Leaf $PSScriptRoot) -ieq 'scripts') { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot } } else { 'C:\AI-Net-Guard' }),
     [string]$V2rayNRoot = '',
     [string]$TunName = 'xray_tun',
     [string[]]$NodePorts = @(),
@@ -132,7 +132,7 @@ function Get-NodeEndpoint {
         try { if ($n.streamSettings.tlsSettings.alpn) { $alpn += @($n.streamSettings.tlsSettings.alpn) } } catch { }
         try { if ($n.streamSettings.realitySettings.alpn) { $alpn += @($n.streamSettings.realitySettings.alpn) } } catch { }
         $isUdp = ($net -match '(?i)quic|kcp|hysteria|wireguard' -or $proto -match '(?i)hysteria|wireguard' -or ($alpn -contains 'h3'))
-        $uPorts = if ($isUdp) { if ($net -match '(?i)kcp') { @('0-65535') } else { @($pt = $port; $pt) } } else { @() }
+        $uPorts = if ($isUdp) { if ($net -match '(?i)kcp') { @('1-65535') } else { @($pt = $port; $pt) } } else { @() }
         return [pscustomobject]@{
             CoreType = 'xray'
             Address  = $addr
@@ -326,35 +326,70 @@ $physicalAll = @(Get-NetAdapter -ErrorAction SilentlyContinue |
     } | Select-Object -ExpandProperty Name)
 if ($physicalAll.Count -eq 0) { $physicalAll = $physical }
 
-$nodeAddress = @([string]$node.Address)
+$nodeAddress = @()
 $nodePort = [string]$node.Port
 Write-Host ('    node: ' + $node.Address + ':' + ($node.TcpPorts -join ',') + ' (' + $node.Protocol + ', ' + $node.Network + ')')
 
-if ($node.Address -notmatch '^\d{1,3}(\.\d{1,3}){3}$') {
-    Write-Warn ('node address "' + $node.Address + '" is a domain, not an IP. Resolving over encrypted AliDNS DoH first...')
+function Resolve-InstallNodeAddress([string]$RawAddr) {
+    $clean = ([string]$RawAddr).Trim().Trim('[', ']')
+    if (-not $clean) { return @() }
+    if (Get-Command Test-GuardPublicNodeIpv4 -ErrorAction SilentlyContinue) {
+        if (Test-GuardPublicNodeIpv4 -IpStr $clean) { return @($clean) }
+    }
+    elseif ($clean -match '^\d{1,3}(\.\d{1,3}){3}$') {
+        return @($clean)
+    }
+    if ($clean -like '*:*') {
+        if ((Get-Command Test-GuardPublicNodeIpv6 -ErrorAction SilentlyContinue) -and (Test-GuardPublicNodeIpv6 -IpStr $clean)) {
+            return @(([System.Net.IPAddress]::Parse($clean)).IPAddressToString.ToLowerInvariant())
+        }
+        return @()
+    }
+    Write-Warn ('node address "' + $clean + '" is a domain, not an IP. Resolving over encrypted AliDNS DoH first...')
     $resolved = @()
     try {
         if ([int][Net.ServicePointManager]::SecurityProtocol -ne 0) {
             [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         }
-        $rq = [System.Net.HttpWebRequest]::Create('https://223.5.5.5/resolve?name=' + [uri]::EscapeDataString($node.Address) + '&type=A')
+        $rq = [System.Net.HttpWebRequest]::Create('https://223.5.5.5/resolve?name=' + [uri]::EscapeDataString($clean) + '&type=A')
         $rq.Proxy = $null; $rq.Timeout = 4000
         $rs = $rq.GetResponse()
         try {
             $js = (New-Object System.IO.StreamReader($rs.GetResponseStream())).ReadToEnd() | ConvertFrom-Json
-            $resolved = @($js.Answer | Where-Object { $_.type -eq 1 -and $_.data -match '^\d{1,3}(\.\d{1,3}){3}$' } | ForEach-Object { [string]$_.data })
+            foreach ($ans in @($js.Answer)) {
+                if (-not $ans -or [int]$ans.type -ne 1) { continue }
+                $candIp = ([string]$ans.data).Trim()
+                $okV4 = if (Get-Command Test-GuardPublicNodeIpv4 -ErrorAction SilentlyContinue) { Test-GuardPublicNodeIpv4 -IpStr $candIp } else { $candIp -match '^\d{1,3}(\.\d{1,3}){3}$' }
+                if ($okV4) { $resolved += $candIp }
+            }
         }
         finally { $rs.Close() }
     }
     catch { }
     if ($resolved.Count -eq 0) {
         try {
-            $resolved = @(Resolve-DnsName -Name $node.Address -Type A -ErrorAction Stop | Where-Object { $_.IPAddress } | Select-Object -ExpandProperty IPAddress)
+            foreach ($rec in @(Resolve-DnsName -Name $clean -Type A -ErrorAction Stop | Where-Object { $_.IPAddress })) {
+                $candIp = ([string]$rec.IPAddress).Trim()
+                $okV4 = if (Get-Command Test-GuardPublicNodeIpv4 -ErrorAction SilentlyContinue) { Test-GuardPublicNodeIpv4 -IpStr $candIp } else { $candIp -match '^\d{1,3}(\.\d{1,3}){3}$' }
+                if ($okV4) { $resolved += $candIp }
+            }
         }
-        catch { throw ('cannot resolve proxy node: ' + $_.Exception.Message) }
+        catch { throw ('cannot resolve proxy node "' + $clean + '": ' + $_.Exception.Message) }
     }
-    if ($resolved.Count -gt 0) { $nodeAddress = @($resolved | Select-Object -Unique); Write-Host ('    resolved to: ' + ($nodeAddress -join ', ')) }
+    $resolved = @($resolved | Select-Object -Unique)
+    if ($resolved.Count -eq 0) { throw ('proxy node "' + $clean + '" did not resolve to any valid public IPv4 address') }
+    Write-Host ('    resolved ' + $clean + ' -> ' + ($resolved -join ', '))
+    return $resolved
 }
+
+$resolvedAllAddrs = @()
+foreach ($rawNa in @($allNodeAddresses)) {
+    $resolvedAllAddrs += @(Resolve-InstallNodeAddress -RawAddr ([string]$rawNa))
+}
+$resolvedAllAddrs = @($resolvedAllAddrs | Where-Object { $_ } | Select-Object -Unique)
+if ($resolvedAllAddrs.Count -eq 0) { throw 'no valid public proxy node IP resolved from v2rayN config' }
+$allNodeAddresses = $resolvedAllAddrs
+$nodeAddress = $resolvedAllAddrs
 
 $allPorts = @($NodePorts) + @($node.TcpPorts)
 $allPorts = @($allPorts | Where-Object { $_ } | Select-Object -Unique)
@@ -819,8 +854,15 @@ if (-not $SkipWebRtcBlock -and $physicalAll.Count -gt 0) {
         try {
             # child process: the shield ends with 'exit', which would terminate this
             # script if invoked in-process via & (exit kills the calling runspace).
-            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $shieldPath -Apply -Quiet | Out-Null
-            Write-Host '    AI-Guard-Block-WebRTC-*-PhysUDP'
+            $shieldArgs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $shieldPath, '-Apply', '-Quiet', '-Root', $Root)
+            if ($V2rayNRoot) { $shieldArgs += @('-V2rayNRoot', $V2rayNRoot) }
+            & powershell.exe @shieldArgs | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warn ('browser WebRTC shield exited with code ' + $LASTEXITCODE)
+            }
+            else {
+                Write-Host '    AI-Guard-Block-WebRTC-*-PhysUDP'
+            }
         }
         catch {
             Write-Warn ('browser WebRTC shield skipped: ' + $_.Exception.Message)

@@ -1151,7 +1151,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
 
             ExpandConsole();
             SetBusy(true, "正在释放引擎组件并应用所选策略，请稍候...");
-            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] " + (LocalizationService.IsEnglish ? "Applying AI-Net-Guard v5.9.9 Guard Policy..." : "开始应用 AI-Net-Guard v5.9.9 防护配置...") + " ==========");
+            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] " + (LocalizationService.IsEnglish ? "Applying AI-Net-Guard v5.9.10 Guard Policy..." : "开始应用 AI-Net-Guard v5.9.10 防护配置...") + " ==========");
 
             try
             {
@@ -1427,6 +1427,19 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                         okText: "好",
                         isSuccess: true,
                         subtitle: "极速自检通过");
+                }
+                else if (code == 3)
+                {
+                    SetFooterStatusPill(
+                        LocalizationService.IsEnglish ? "Connectivity degraded (3)" : "连通性异常 (3)",
+                        LocalizationService.IsEnglish ? "Leak checks passed, but one or more connectivity probes failed (exit=3)." : "防泄漏检查通过，但部分连通性探测失败 (exit=3)，请检查节点或网络",
+                        StatusTone.Warning);
+                    await ShowNativeAlertAsync(
+                        "防泄漏通过，但连通性异常",
+                        "底层防泄漏拦截已生效，但部分国内外 / AI 服务连通性探测超时或失败（exit=3）。\n\n请检查代理节点状态、v2rayN 运行状态或当前物理网络后重试。",
+                        okText: "知道了",
+                        isSuccess: false,
+                        subtitle: "连通性探测异常");
                 }
                 else
                 {
