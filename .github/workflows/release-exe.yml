@@ -37,8 +37,52 @@ jobs:
             dist/Emergency-Rescue.bat
             dist/AI-Net-Guard-portable.zip
 
-      - name: Release Assets
+      - name: Prepare Release Notes
+        id: notes
         if: startsWith(github.ref, 'refs/tags/v')
+        shell: powershell
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          $tag = $env:TAG_NAME
+          $repo = $env:REPO_SLUG
+          $src = Join-Path (Get-Location).Path "docs\releases\$tag.md"
+          if (Test-Path -LiteralPath $src) {
+            $body = [System.IO.File]::ReadAllText($src, [System.Text.Encoding]::UTF8)
+            $base = "https://github.com/$repo/blob/$tag/"
+            $body = [regex]::Replace($body, '\]\(\.\./\.\./([^)#\s]+(?:#[^)\s]+)?)\)', { param($m) "]($base$($m.Groups[1].Value))" })
+            $body = [regex]::Replace($body, '\]\(\./([^)#\s]+(?:#[^)\s]+)?)\)', { param($m) "](${base}docs/releases/$($m.Groups[1].Value))" })
+            $distDir = Join-Path (Get-Location).Path 'dist'
+            New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+            $outAbs = Join-Path $distDir 'release-notes-rendered.md'
+            [System.IO.File]::WriteAllText($outAbs, $body, (New-Object System.Text.UTF8Encoding($false)))
+            "has_notes=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "notes_path=dist/release-notes-rendered.md" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "Using release notes from docs/releases/$tag.md"
+          }
+          else {
+            "has_notes=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "No docs/releases/$tag.md found; falling back to auto-generated release notes."
+          }
+
+      - name: Release Assets (from docs/releases)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.notes.outputs.has_notes == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: AI-Net-Guard ${{ github.ref_name }}
+          body_path: ${{ steps.notes.outputs.notes_path }}
+          generate_release_notes: false
+          files: |
+            dist/AI-Net-Guard.exe
+            dist/AI-Net-Guard.exe.sha256
+            dist/Emergency-Rescue.bat
+            dist/AI-Net-Guard-portable.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Release Assets (auto-generated fallback)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.notes.outputs.has_notes != 'true'
         uses: softprops/action-gh-release@v2
         with:
           name: AI-Net-Guard ${{ github.ref_name }}
