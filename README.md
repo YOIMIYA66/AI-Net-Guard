@@ -164,7 +164,7 @@ cd C:\AI-Net-Guard
 | **2. DNS 防护** | `DisableSmhnr` | 禁用并行多宿主 DNS (`SMHNR`) | **ON** | 阻止物理与虚拟网卡并发抢答，物理明文查询归零 | 恢复 Windows 默认并行解析 |
 | **2. DNS 防护** | `DisableLlmnrNetbios` | 禁用 LLMNR / NetBIOS | **ON** | 防止域名查询广播至局域网并免疫局域网欺骗 | 恢复默认多播与 NetBIOS 设置 |
 | **2. DNS 防护** | `StrictNrptDoh` | 严格全局 NRPT DoH | **OFF** | 强制全系统走 `1.1.1.1` DoH（关代理后国内无法解析） | 移除 `AI-Guard*` NRPT 策略 |
-| **2. DNS 防护** | `BlockWebRtcLeak` | WebRTC STUN/TURN 双重盾 | **ON** | 物理网卡封锁 STUN/TURN 端口（3478/5349/19302-19309）并锁定 Chrome/Edge `disable_non_proxied_udp` | 禁用拦截规则并恢复浏览器策略 |
+| **2. DNS 防护** | `BlockWebRtcLeak` | WebRTC STUN/TURN 双重盾 | **ON** | 物理网卡封锁 12 端口 STUN/TURN（3478/3479/5349/5350/19302-19309）并锁定 Chrome/Edge `disable_non_proxied_udp` | 禁用拦截规则并恢复浏览器策略 |
 | **3. IPv6 双栈** | `DisablePhysicalIpv6` | 禁用物理网卡 IPv6 绑定 | **ON** | 防止应用经运营商原生 IPv6 绕过 IPv4 TUN 直连海外 | 恢复物理网卡 `ms_tcpip6` 绑定 |
 | **3. IPv6 双栈** | `PreferIpv4Prefix` | 提升 IPv4 寻址优先级 | **ON** | 消除 Python / Git / CLI 等待 IPv6 超时的 2–5 秒卡顿 | 恢复原始 `DisabledComponents` 与前缀表 |
 | **4. 自愈基座** | `ZeroResidentMonitor` | 零内存事件触发自愈 | **ON** | 0 进程、0 MB 待机；网络切换/开机/唤醒毫秒级自检 | 注销计划任务，仅保留静态防火墙 |
