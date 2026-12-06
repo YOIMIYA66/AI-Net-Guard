@@ -90,6 +90,19 @@ Whether TUN is online or crashes unexpectedly, static kernel filtering adapts wi
 
 ## Quick Start
 
+### One-Click AI Assisted Setup (Safety-First)
+
+Because AI-Net-Guard modifies Windows Firewall (WFP), DNS, and IPv6 settings, paste this safety-guarded prompt into **Claude Code / Codex CLI / Antigravity / Cursor / Qoder CLI** to audit first and confirm before any system change:
+
+```text
+Please safely evaluate and assist me in setting up YOIMIYA66/AI-Net-Guard on Windows:
+
+1. Start read-only (modify zero system settings): inspect my Windows version and check whether `v2rayN` / `Xray` / `sing-box` / `Mihomo` is installed with TUN active. Explain the 15 default recommended policies, the 45-minute auto-rollback safety timer (`02-killswitch.ps1 -RollbackMinutes 45`), and the zero-dependency offline `Emergency-Rescue.bat`.
+2. Prefer guiding me to download `AI-Net-Guard.exe` and `Emergency-Rescue.bat` from GitHub Releases for GUI deployment. If I explicitly choose CLI setup, clone `https://github.com/YOIMIYA66/AI-Net-Guard.git` and run read-only audits first (`.\scripts\00-audit.ps1` and `.\scripts\04-wfp-audit.ps1`), then summarize findings.
+3. Strict guardrails: do NOT mutate Windows Firewall WFP rules, DNS, IPv6 bindings, or directory ACLs without my explicit step-by-step approval and confirming `Emergency-Rescue.bat` is staged.
+4. After approved deployment, verify health with the non-elevated read-only check `.\scripts\07-mode.ps1 -Status`.
+```
+
 ### Option A: Native WPF GUI Configurator (Recommended)
 
 Zero runtime installation, single-file executable:

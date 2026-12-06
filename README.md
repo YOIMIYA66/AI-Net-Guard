@@ -90,6 +90,19 @@
 
 ## 快速上手
 
+### 一键复制给 AI 辅助部署（安全优先）
+
+涉及系统防火墙（WFP）、DNS 与 IPv6 修改，建议复制以下带安全边界的提示词给 **Claude Code / Codex CLI / Antigravity / Cursor / Qoder CLI**，先只读体检再由你确认执行：
+
+```text
+请帮我在 Windows 本机安全评估并辅助部署 YOIMIYA66/AI-Net-Guard：
+
+1. 先执行只读检查（不修改任何系统设置）：确认 Windows 版本、是否已有 `v2rayN` / `Xray` / `sing-box` / `Mihomo` 且开启 TUN 模式，并说明本项目的 15 项默认策略、45 分钟自动回滚定时器（`02-killswitch.ps1 -RollbackMinutes 45`）以及离线零依赖脱困脚本 `Emergency-Rescue.bat`。
+2. 优先引导我从 GitHub Releases 下载单文件 `AI-Net-Guard.exe` 与 `Emergency-Rescue.bat` 通过 GUI 部署；如我明确选择命令行部署，则克隆 `https://github.com/YOIMIYA66/AI-Net-Guard.git` 并先运行只读审计 `.\scripts\00-audit.ps1` 与 `.\scripts\04-wfp-audit.ps1`，把审计结果汇报给我。
+3. 严格安全边界：在获得我明确确认且已准备好 `Emergency-Rescue.bat` 前，绝不擅自修改 Windows 防火墙 WFP 规则、DNS、IPv6 绑定或目录 ACL。
+4. 仅在我逐步确认后，才协助执行部署脚本并在完成后运行免提权只读检查 `.\scripts\07-mode.ps1 -Status` 验证健康状态。
+```
+
 ### 方式 A：原生 GUI 桌面配置中心（推荐）
 
 无需安装运行时，单文件双击即用：
