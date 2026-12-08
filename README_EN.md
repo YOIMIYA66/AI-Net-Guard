@@ -8,11 +8,11 @@
 
 Built for AI coding agents (`Claude Code` · `Cursor` · `Codex` · `Gemini CLI`) and TUN proxies (`v2rayN` · `Xray` · `sing-box` · `Mihomo`) — `0 MB` idle RAM, `0 ms` fail-closed drop on TUN loss, and line-rate domestic & LAN direct traffic.
 
-[![Release](https://img.shields.io/github/v/release/YOIMIYA66/AI-Net-Guard?style=flat-square&color=3b82f6&label=Release&cacheSeconds=300)](https://github.com/YOIMIYA66/AI-Net-Guard/releases/latest)
-[![CI Build](https://img.shields.io/github/actions/workflow/status/YOIMIYA66/AI-Net-Guard/ci.yml?branch=main&style=flat-square&label=CI&color=2ea043&cacheSeconds=300)](https://github.com/YOIMIYA66/AI-Net-Guard/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
-[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%2024H2-1f232b?style=flat-square&cacheSeconds=300)](#quick-start)
-[![Zero Daemon](https://img.shields.io/badge/Resident%20RAM-0%20MB%20%C2%B7%20Zero%20Daemon-059669?style=flat-square)](#zero-resident-event-engine--multi-core-support)
+[![Release](https://badgen.net/github/release/YOIMIYA66/AI-Net-Guard?label=Release&color=3b82f6)](https://github.com/YOIMIYA66/AI-Net-Guard/releases/latest)
+[![CI Build](https://github.com/YOIMIYA66/AI-Net-Guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/YOIMIYA66/AI-Net-Guard/actions/workflows/ci.yml)
+[![License: MIT](docs/assets/badges/license.svg)](LICENSE)
+[![Windows](docs/assets/badges/windows.svg)](#quick-start)
+[![Zero Daemon](docs/assets/badges/zero-daemon.svg)](#zero-resident-event-engine--multi-core-support)
 
 [简体中文](README.md) · **English**
 

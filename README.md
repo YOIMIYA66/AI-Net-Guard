@@ -8,11 +8,11 @@
 
 专为 AI 编程智能体（`Claude Code` · `Cursor` · `Codex` · `Gemini CLI`）与 TUN 代理（`v2rayN` · `Xray` · `sing-box` · `Mihomo`）打造——`0 MB` 待机内存、`0 ms` 断网硬熔断、国内与局域网满速直连。
 
-[![Release](https://img.shields.io/github/v/release/YOIMIYA66/AI-Net-Guard?style=flat-square&color=3b82f6&label=Release&cacheSeconds=300)](https://github.com/YOIMIYA66/AI-Net-Guard/releases/latest)
-[![CI Build](https://img.shields.io/github/actions/workflow/status/YOIMIYA66/AI-Net-Guard/ci.yml?branch=main&style=flat-square&label=CI&color=2ea043&cacheSeconds=300)](https://github.com/YOIMIYA66/AI-Net-Guard/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
-[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%2024H2-1f232b?style=flat-square&cacheSeconds=300)](#快速上手)
-[![Zero Daemon](https://img.shields.io/badge/Resident%20RAM-0%20MB%20%C2%B7%20Zero%20Daemon-059669?style=flat-square)](#零常驻事件引擎与多内核兼容)
+[![Release](https://badgen.net/github/release/YOIMIYA66/AI-Net-Guard?label=Release&color=3b82f6)](https://github.com/YOIMIYA66/AI-Net-Guard/releases/latest)
+[![CI Build](https://github.com/YOIMIYA66/AI-Net-Guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/YOIMIYA66/AI-Net-Guard/actions/workflows/ci.yml)
+[![License: MIT](docs/assets/badges/license.svg)](LICENSE)
+[![Windows](docs/assets/badges/windows.svg)](#快速上手)
+[![Zero Daemon](docs/assets/badges/zero-daemon.svg)](#零常驻事件引擎与多内核兼容)
 
 **简体中文** · [English](README_EN.md)
 
