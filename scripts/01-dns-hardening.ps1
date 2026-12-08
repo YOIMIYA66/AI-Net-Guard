@@ -49,6 +49,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
+# Chrome / Edge policy names have exactly one definition (lib-browser-policy.ps1). The old
+# per-script copies shipped a name that no Chromium build recognises.
+$libBrowserPolicy = $null
+foreach ($cand in @((Join-Path $PSScriptRoot 'lib-browser-policy.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-browser-policy.ps1'), (Join-Path $Root 'lib-browser-policy.ps1'))) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libBrowserPolicy = $cand; break }
+}
+if (-not $libBrowserPolicy) {
+    Write-Host 'ERROR: lib-browser-policy.ps1 not found; refusing to write browser policies from a local copy.' -ForegroundColor Red
+    exit 1
+}
+. $libBrowserPolicy
+
 function Assert-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $p = New-Object Security.Principal.WindowsPrincipal($id)
@@ -178,31 +190,25 @@ if (Test-Path -LiteralPath $w32TimeKey) {
     $ntpOrig = (Get-ItemProperty -LiteralPath $w32TimeKey -ErrorAction SilentlyContinue).NtpServer
 }
 
-$chromePolicyKey = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
-$edgePolicyKey   = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
-$chromeWebRtcBackup = $null
+$chromePolicyKey = $GuardBrowserPolicy.ChromeKey
+$edgePolicyKey   = $GuardBrowserPolicy.EdgeKey
 $chromeDohBackup = $null
-$edgeWebRtcBackup = $null
-$edgeLocalhostBackup = $null
 $edgeDohBackup = $null
 if (Test-Path -LiteralPath $chromePolicyKey) {
     $cpProps = Get-ItemProperty -LiteralPath $chromePolicyKey -ErrorAction SilentlyContinue
-    if ($cpProps) {
-        $chromeWebRtcBackup = $cpProps.WebRtcIPHandlingPolicy
-        $chromeDohBackup = $cpProps.DnsOverHttpsMode
-    }
+    if ($cpProps) { $chromeDohBackup = $cpProps.DnsOverHttpsMode }
 }
 if (Test-Path -LiteralPath $edgePolicyKey) {
     $epProps = Get-ItemProperty -LiteralPath $edgePolicyKey -ErrorAction SilentlyContinue
-    if ($epProps) {
-        $edgeWebRtcBackup = $epProps.WebRtcIPHandlingPolicy
-        $edgeLocalhostBackup = $epProps.WebRtcLocalhostIpHandling
-        $edgeDohBackup = $epProps.DnsOverHttpsMode
-    }
+    if ($epProps) { $edgeDohBackup = $epProps.DnsOverHttpsMode }
 }
+# Captured before any write, with provenance, so rollback knows whether a value was the
+# user's or this project's.
+$browserPolicyBackup = New-GuardBrowserPolicyBackupEntries -Root $Root
 
 $backup = [pscustomobject]@{
     Version                    = '5.7'
+    SchemaVersion              = Get-GuardBrowserPolicySchemaVersion
     Created                    = (Get-Date).ToString('o')
     Dns                        = $dnsBackup
     Nrpt                       = $nrptBackup
@@ -216,10 +222,8 @@ $backup = [pscustomobject]@{
     Tcpip6DisabledComponents   = $disabledComp
     Ipv4PrefixPolicy           = $v4PrefixBackup
     NtpServer                  = $ntpOrig
-    ChromeWebRtcPolicy         = $chromeWebRtcBackup
+    BrowserPolicy              = $browserPolicyBackup
     ChromeDohMode              = $chromeDohBackup
-    EdgeWebRtcPolicy           = $edgeWebRtcBackup
-    EdgeWebRtcLocalhost        = $edgeLocalhostBackup
     EdgeDohMode                = $edgeDohBackup
 }
 $backup | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $BackupFile -Encoding UTF8
@@ -387,12 +391,17 @@ if (-not $SkipNtp) {
 if (-not $SkipWebRtcPolicy) {
     Write-Step 'hardening Chromium WebRTC enterprise policy (disable_non_proxied_udp)'
     try {
-        if (-not (Test-Path -LiteralPath $chromePolicyKey)) { New-Item -Path $chromePolicyKey -Force | Out-Null }
-        New-ItemProperty -Path $chromePolicyKey -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-        if (-not (Test-Path -LiteralPath $edgePolicyKey)) { New-Item -Path $edgePolicyKey -Force | Out-Null }
-        New-ItemProperty -Path $edgePolicyKey -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-        New-ItemProperty -Path $edgePolicyKey -Name 'WebRtcLocalhostIpHandling' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-        Write-Host '    Chrome & Edge WebRtcIPHandlingPolicy = disable_non_proxied_udp'
+        $wrtcChanged = Set-GuardBrowserWebRtcPolicy -Root $Root
+        if (@($wrtcChanged).Count -gt 0) {
+            foreach ($c in @($wrtcChanged)) { Write-Host ('    ' + $c) }
+        }
+        else {
+            Write-Host ('    Chrome ' + $GuardBrowserPolicy.ChromeWebRtcName + ' = ' + $GuardBrowserPolicy.WebRtcValue)
+            Write-Host ('    Edge   ' + $GuardBrowserPolicy.EdgeWebRtcName + ' = ' + $GuardBrowserPolicy.WebRtcValue)
+        }
+        foreach ($conf in @(Get-GuardBrowserPolicyConflict)) {
+            Write-Host ('    CONFLICT (read-only, not modified): ' + $conf.Key + ' ' + $conf.Name + ' = ' + $conf.Detail) -ForegroundColor Yellow
+        }
     }
     catch {
         Write-Host ('    WebRTC policy warning: ' + $_.Exception.Message) -ForegroundColor Yellow

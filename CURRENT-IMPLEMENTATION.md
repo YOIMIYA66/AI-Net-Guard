@@ -344,7 +344,11 @@ v5.7.3 针对原生桌面 GUI 客户端进行了全链路深度美化与人机�
    - **内核/防火墙层 (`AI-Guard-Block-WebRTC-UDP/TCP` & `AI-Guard-Block-WebRTC-LocalIP-UDP/TCP` & `AI-Guard-Allow-TUN` 源 IP 隔离)**：
      - 除物理网卡别名与物理源 IP 的 STUN/TURN 显式阻断规则（`3478, 3479, 5349, 5350, 19302-19309`）外，还将 `AI-Guard-Allow-TUN` 与 `AI-Guard-Allow-TUN-Alt` 的 `LocalAddress` 收窄为实际 TUN 地址与私网 TUN 网段（排除任何物理网卡子网），从根源彻底阻断“绑定物理 IP 借道 `0.0.0.0/0` TUN 规则绕过 `DefaultOutboundAction=Block`”的任意端口直连旁路泄漏（含 `13.107.246.51:443` 探针与 TURN-over-TLS/443）。
    - **另附发现并修复验证假阴性**：`03-verify.ps1` 与 `12-regression.ps1` 原先的物理网卡绑定直连探针存在 `try { throw 'leak detected' } catch { return 'blocked' }` 的异常自吞 bug，本次一并修复为在 `finally` 之后再判定抛出。
-   - **浏览器策略层**：写入 Chrome / Edge 组策略 `WebRtcIPHandlingPolicy = disable_non_proxied_udp`（及 Edge `WebRtcLocalhostIpHandling = disable_non_proxied_udp`），并在安装前捕获原始注册表值到 DNS 备份 JSON（v5.5 格式），`09-rollback.ps1` 或关闭开关时完整恢复。
+   - **浏览器策略层**：写入 Chrome 组策略 `WebRtcIPHandling = disable_non_proxied_udp`（Chrome 91+，REG_SZ）与 Edge 组策略 `WebRtcLocalhostIpHandling = disable_non_proxied_udp`（Edge 77+，REG_SZ）。策略名称与注册表路径统一定义在 [`scripts/lib-browser-policy.ps1`](./scripts/lib-browser-policy.ps1)，各脚本不得再自行硬编码。安装前捕获原始注册表值与来源（字段不存在 / 值为空 / 用户设置 / 项目创建）到 DNS 备份 JSON（`SchemaVersion = 2`，`BrowserPolicy` 数组），`09-rollback.ps1` 或关闭开关时按来源恢复。历史备份中的 `WebRtcIPHandlingPolicy` 字段会被识别并忽略——该名称在 Chrome / Edge 158 中并不存在，**永不写回**；原始备份文件保持不变。
+   - **Edge 适用范围**：`WebRtcLocalhostIpHandling` 在 Edge 官方文档中标注为「不适用于登录 Microsoft 账户的配置文件」。脚本会读取 Edge 配置文件元数据并如实报告「已配置但未应用」，不会把未生效的策略报告为防护已启用；此时 WebRTC 防护仅由防火墙层承担。
+   - **覆盖关系（只读检测）**：`WebRtcIPHandlingUrl` 仅对匹配的来源（origin）覆盖 `WebRtcIPHandling`，未匹配的文档仍使用 `WebRtcIPHandling`；`WebRtcLocalIpsAllowedUrls` 会削弱本地 IP 保护。两者在 HKLM/HKCU、Chrome/Edge 下均只做检测、不做修改。
+   - **优先级与 Atomic Group（已核实）**：Chrome 官方优先级为「平台策略（HKLM 机器 GPO） > OS 用户策略（HKCU 用户 GPO） > 云端用户策略」，因此 HKLM 优先于 HKCU；本项目只写 HKLM。`PolicyAtomicGroupsEnabled` 存在于 Chrome（REG_DWORD，78+），但**官方策略参考未记载其未设置时的默认值**，因此脚本只原样报告注册表现值，不据此推断任何 Atomic Group 行为。Edge 官方文档中不存在该策略。当前机器上 HKCU 下两个浏览器均无任何 WebRTC 策略，因此实际不存在优先级冲突。
+   - **后续维护计划（本次不做）**：`AutofillAddressEnabled` / `AutofillCreditCardEnabled` 迁移到 `AutofillSettings` 的工作列入后续维护；本次保留现有策略不变。Edge 的 `PerformanceDetectorEnabled` 同样保留。
 3. **全链路集成与验证**：
    - 新增策略开关 `BlockWebRtcLeak`（第 16 项策略，默认开启），同步集成于 `01-dns-hardening.ps1`、`02-killswitch.ps1`、`07-mode.ps1`（0-CIM 快路径审计与新接入物理网卡自动纳管）、`09-rollback.ps1`、`14-apply-policy.ps1` 及 WPF GUI（`GuardPolicy.cs`、`MainWindow.xaml.cs`）。
    - `03-verify.ps1`、`12-regression.ps1`、`verify-leak-test.ps1` 均新增规则/策略检查及物理网卡绑定真实 STUN UDP（`74.125.250.129:19302`）阻断实测探针。
