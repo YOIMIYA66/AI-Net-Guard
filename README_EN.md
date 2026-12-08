@@ -36,7 +36,7 @@ Built for AI coding agents (`Claude Code` · `Cursor` · `Codex` · `Gemini CLI`
   <tr>
     <td width="50%" valign="top">
       <strong>0 MB Zero-Resident Event Self-Healing</strong><br />
-      No <code>while ($true)</code> polling daemons — wakes exclusively on <code>NetworkProfile</code>, boot, and S3/S0ix resume events, heals in &lt; 90 ms, and exits immediately.
+      <code>NetworkProfile</code>, boot, and S3/S0ix resume events start a scheduled check and repair. The process exits when it finishes.
     </td>
     <td width="50%" valign="top">
       <strong>Standalone WPF GUI + Offline Rescue</strong><br />
@@ -80,11 +80,13 @@ Whether TUN is online or crashes unexpectedly, static kernel filtering adapts wi
 
 | Subsystem | Behavior & Coverage |
 | :--- | :--- |
-| **Event-Driven Self-Heal**<br />`AI-Guard-Mode-Event` | Subscribes to `NetworkProfile 10000/10001`, `Power-Troubleshooter 1` / `Kernel-Power 107/507` (S3/S0ix resume), `BootTrigger`, and a 60-min fallback; executes DNS flush, multi-core node sync, rogue rule quarantine, active TUN GUID matching, and dead loopback proxy cleanup in Session 0 (`< 90 ms`), then exits. |
+| **Event-Driven Self-Heal**<br />`AI-Guard-Mode-Event` | Subscribes to `NetworkProfile 10000/10001`, `Power-Troubleshooter 1` / `Kernel-Power 107/507` (S3/S0ix resume), `BootTrigger`, and a 60-minute fallback. The task checks DNS, node rules, unconstrained Allow rules, active TUN state, and stale proxies as needed in Session 0, then exits. |
 | **Xray Native TUN** | Binds `AI-Guard-Allow-TUN-Alt` (`xray_tun`) and `AI-Guard-Allow-Node-*`; includes the Win11 24H2 Wintun `Error 5: Access is denied` IPv6 fix ([`patches/xray-win11-24h2-tun.patch`](patches/xray-win11-24h2-tun.patch)). |
 | **sing-box Native TUN** | Binds `AI-Guard-Allow-TUN` (`singbox_tun`) and static node rules with native L3 capture, port 53 hijack, and Hysteria2 port-hopping ranges. |
 | **v2rayN Dual-Core (Rec.)** | `singbox_tun` frontend + `xray.exe` backend; `/32` LPM host routes send Xray sockets directly out the physical NIC to eliminate double-hop loopback overhead. |
 | **Mihomo / Clash TUN** | Dynamically detects `mihomo_tun` / `Meta` adapter aliases and binds companion allow rules. |
+
+In one v5.9.10 Windows 11 test, the steady-state check took 2.398 seconds and the duplicate-event path took 1.277 seconds. Timing varies with the device and the repairs needed. See the [v5.9.10 validation results](docs/releases/v5.9.10.md#验证结果).
 
 ---
 
@@ -109,7 +111,7 @@ Zero runtime installation, single-file executable:
 
 1. Download `AI-Net-Guard.exe` (or `AI-Net-Guard-portable.zip`) and `Emergency-Rescue.bat` from [GitHub Releases](https://github.com/YOIMIYA66/AI-Net-Guard/releases/latest).
 2. Double-click `AI-Net-Guard.exe` (prompts once for UAC elevation). It auto-detects `v2rayN`, active proxy cores, and the current TUN adapter.
-3. Keep the **Recommended Daily Shield** preset (15 recommended switches ON, strict global NRPT DoH OFF) and click **Deploy / Apply Settings** to capture baselines, deploy to `C:\AI-Net-Guard`, lock ACLs, and register OS event tasks in 1–2 seconds.
+3. Keep the **Recommended Daily Shield** preset (15 recommended switches ON, strict global NRPT DoH OFF), click **Deploy / Apply Settings**, and wait for baseline capture, deployment to `C:\AI-Net-Guard`, ACL lockdown, and event task registration to finish.
 4. Built-in utilities include **instant EN/ZH switching**, **Clean TUN (`ProxyEnable=0`) vs System Proxy toggle**, **Sync Nodes**, **Health Check** (with live 10-second `pktmon` DNS capture), **Emergency Rescue**, and **Full Uninstall**.
 
 > [!TIP]

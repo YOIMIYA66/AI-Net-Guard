@@ -1185,12 +1185,17 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 else
                 {
                     AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 执行结束 (exit={code}) ==========");
+                    bool english = LocalizationService.IsEnglish;
+                    string details = english
+                        ? $"Policy application failed (exit={code}). Review the log for the cause and any recovery steps."
+                        : $"策略应用失败 (exit={code})。请在控制台日志中查看原因和恢复步骤。";
+                    SetFooterStatusPill(english ? "Policy apply failed" : "策略应用失败", details, StatusTone.Danger);
                     await ShowNativeAlertAsync(
-                        "策略应用提示",
-                        $"底层加固脚本返回了非零退出码 (exit={code})，请查看控制台日志了解具体执行细节。",
-                        okText: "我知道了",
+                        english ? "Policy application failed" : "策略应用失败",
+                        details,
+                        okText: english ? "OK" : "我知道了",
                         isSuccess: false,
-                        subtitle: "应用执行报告");
+                        subtitle: english ? "Application report" : "应用执行报告");
                 }
             }
             catch (Exception ex)

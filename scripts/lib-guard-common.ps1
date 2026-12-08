@@ -323,6 +323,7 @@ function Invoke-GuardPolicyTransaction {
     $state = [pscustomobject]@{
         CanonicalStaged = $false
         PolicyCommitted = $false
+        SystemChangesStarted = $false
         ExitCode        = 0
         ErrorMessage    = ''
     }
@@ -373,7 +374,7 @@ function Invoke-GuardPolicyTransaction {
                     Write-Host '    [!] restored previous guard-policy.json because policy application did not commit' -ForegroundColor Yellow
                 }
                 elseif (Test-Path -LiteralPath $CanonicalPolicyPath) {
-                    Remove-Item -LiteralPath $CanonicalPolicyPath -Force -ErrorAction SilentlyContinue
+                    Remove-Item -LiteralPath $CanonicalPolicyPath -Force -ErrorAction Stop
                     Write-Host '    [!] removed uncommitted guard-policy.json because policy application did not commit' -ForegroundColor Yellow
                 }
             }
@@ -387,6 +388,54 @@ function Invoke-GuardPolicyTransaction {
     }
 
     return $state
+}
+
+function Set-GuardStrictNrptDoh {
+    param(
+        [Parameter(Mandatory = $true)][string]$ServerAddress,
+        [Parameter(Mandatory = $true)][string]$DohTemplate
+    )
+
+    if (-not (Get-Command Add-DnsClientDohServerAddress -ErrorAction SilentlyContinue)) {
+        throw 'Strict NRPT DoH requires native Windows DNS-over-HTTPS support (Windows 11 / Server 2022 or later).'
+    }
+
+    $dohSettings = @{
+        ServerAddress = $ServerAddress
+        DohTemplate = $DohTemplate
+        AutoUpgrade = $true
+        AllowFallbackToUdp = $false
+        ErrorAction = 'Stop'
+    }
+    $existing = Get-DnsClientDohServerAddress -ErrorAction Stop | Where-Object ServerAddress -eq $ServerAddress
+    if ($existing) {
+        Set-DnsClientDohServerAddress @dohSettings
+    }
+    else {
+        Add-DnsClientDohServerAddress @dohSettings
+    }
+
+    $verified = @(Get-DnsClientDohServerAddress -ServerAddress $ServerAddress -ErrorAction Stop)
+    if ($verified.Count -ne 1 -or $verified[0].ServerAddress -ne $ServerAddress -or
+        $verified[0].DohTemplate -cne $DohTemplate -or $true -ne $verified[0].AutoUpgrade -or
+        $false -ne $verified[0].AllowFallbackToUdp) {
+        throw ('DoH readback did not match the template, automatic upgrade, and no-fallback settings for ' + $ServerAddress)
+    }
+
+    $matchesNrpt = {
+        param([object[]]$Rules)
+        $Rules.Count -eq 1 -and ($Rules[0].Namespace -join ',') -eq '.' -and
+            ($Rules[0].NameServers -join ',') -eq $ServerAddress
+    }
+    $managedRules = @(Get-DnsClientNrptRule -ErrorAction Stop | Where-Object { $_.Comment -like 'AI-Guard*' })
+    if (& $matchesNrpt $managedRules) { return }
+
+    $managedRules | Remove-DnsClientNrptRule -Force -ErrorAction Stop
+    Add-DnsClientNrptRule -Namespace '.' -NameServers $ServerAddress -Comment 'AI-Guard-NRPT' -ErrorAction Stop | Out-Null
+    $managedRules = @(Get-DnsClientNrptRule -ErrorAction Stop | Where-Object { $_.Comment -like 'AI-Guard*' })
+    if (-not (& $matchesNrpt $managedRules)) {
+        throw ('Global AI-Guard NRPT rule readback did not match the resolver ' + $ServerAddress)
+    }
 }
 
 function Read-GuardPolicyStrict {

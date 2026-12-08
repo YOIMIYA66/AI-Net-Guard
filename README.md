@@ -36,7 +36,7 @@
   <tr>
     <td width="50%" valign="top">
       <strong>0 MB 零常驻事件驱动自愈</strong><br />
-      无 <code>while ($true)</code> 守护进程；订阅 <code>NetworkProfile</code>、开机与 S3/S0ix 唤醒事件，单次自愈 &lt; 90 ms 跑完即退。
+      监听 <code>NetworkProfile</code>、开机与 S3/S0ix 唤醒事件，由计划任务启动检查和修复，完成后退出。
     </td>
     <td width="50%" valign="top">
       <strong>单文件原生 WPF 配置中心 + 离线脱困</strong><br />
@@ -80,11 +80,13 @@
 
 | 架构模块 | 工作机制与覆盖范围 |
 | :--- | :--- |
-| **事件驱动自愈引擎**<br />`AI-Guard-Mode-Event` | 订阅 `NetworkProfile 10000/10001`（网络切换）、`Power-Troubleshooter 1` / `Kernel-Power 107/507`（S3/S0ix 唤醒）、`BootTrigger` 及 60 分钟低频兜底；在 Session 0 依次完成 DNS 缓存冲洗、节点规则热同步、无约束 Allow 规则隔离、活跃 TUN GUID 匹配与死系统代理清理，耗时 `< 90 ms` 后立即退出。 |
+| **事件驱动自愈引擎**<br />`AI-Guard-Mode-Event` | 订阅 `NetworkProfile 10000/10001`（网络切换）、`Power-Troubleshooter 1` / `Kernel-Power 107/507`（S3/S0ix 唤醒）、`BootTrigger` 及 60 分钟兜底。任务在 Session 0 按需检查 DNS、节点规则、无约束 Allow 规则、活跃 TUN 和失效代理，完成后退出。 |
 | **Xray 原生 TUN** | 绑定 `AI-Guard-Allow-TUN-Alt`（`xray_tun`）与 `AI-Guard-Allow-Node-*`；附带 Win11 24H2 Wintun `Error 5: Access is denied` IPv6 修复补丁（[`patches/xray-win11-24h2-tun.patch`](patches/xray-win11-24h2-tun.patch)）。 |
 | **sing-box 原生 TUN** | 绑定 `AI-Guard-Allow-TUN`（`singbox_tun`）与静态节点放行规则，原生支持 L3 捕获与 53 端口劫持，兼容 Hysteria2 端口跳跃范围。 |
 | **v2rayN 双核心（推荐）** | `singbox_tun` 前端捕获 + `xray.exe` 后端出站；通过物理网卡 `/32` LPM 主机路由让 Xray 物理直出远端节点，消除内部二跳回环延迟。 |
 | **Mihomo / Clash TUN** | 动态识别 `mihomo_tun` / `Meta` 适配器别名并自动绑定放行规则。 |
+
+v5.9.10 的一次 Windows 11 实测中，稳态检查耗时 2.398 秒，重复事件的去抖路径耗时 1.277 秒。实际耗时随设备和修复内容变化。见 [v5.9.10 验证结果](docs/releases/v5.9.10.md#验证结果)。
 
 ---
 
@@ -109,7 +111,7 @@
 
 1. 前往 [Releases](https://github.com/YOIMIYA66/AI-Net-Guard/releases/latest) 下载 `AI-Net-Guard.exe`（或 `AI-Net-Guard-portable.zip`）与 `Emergency-Rescue.bat`。
 2. 双击运行 `AI-Net-Guard.exe`（触发一次 UAC 管理员授权），自动探测 `v2rayN` 路径、活跃代理核心与 TUN 虚拟网卡。
-3. 使用默认的 **推荐日常防御预设**（15 项推荐防护开启，严格全局 NRPT DoH 关闭），点击 **「一键部署 / 应用当前配置」**，1–2 秒内完成基线备份、部署至 `C:\AI-Net-Guard`、ACL 锁定与事件任务注册。
+3. 使用默认的 **推荐日常防御预设**（15 项推荐防护开启，严格全局 NRPT DoH 关闭），点击 **「一键部署 / 应用当前配置」**，等待基线备份、部署至 `C:\AI-Net-Guard`、ACL 锁定与事件任务注册完成。
 4. GUI 内置 **中英双语即时切换**、**纯 TUN 模式（`ProxyEnable=0`）与系统代理切换**、**立即同步节点**、**一键健康体检**（含 10 秒实机 `pktmon` DNS 抓包）、**应急脱困** 与 **一键完整卸载**。
 
 > [!TIP]
