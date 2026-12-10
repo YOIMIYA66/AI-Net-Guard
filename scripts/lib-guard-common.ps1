@@ -239,7 +239,7 @@ function ConvertFrom-StrictPolicyJson {
     $boolKeys = @(
         'AllowCnDirect', 'AllowLan', 'AllowNcsi', 'QuarantineRogueAllow', 'LockPhysicalDns',
         'DisableSmhnr', 'DisableLlmnrNetbios', 'StrictNrptDoh', 'DisablePhysicalIpv6', 'PreferIpv4Prefix',
-        'ZeroResidentMonitor', 'AutoNodeSync', 'AutoHealStaleProxy', 'DomesticNtp', 'HardenInstallAcl', 'BlockWebRtcLeak'
+        'ZeroResidentMonitor', 'AutoNodeSync', 'AutoSystemProxy', 'AutoHealStaleProxy', 'DomesticNtp', 'HardenInstallAcl', 'BlockWebRtcLeak'
     )
     foreach ($k in $boolKeys) {
         if ($raw.PSObject.Properties.Name -contains $k) {
@@ -794,6 +794,16 @@ function Merge-GuardPortSpecs {
     return ,([string[]]$out.ToArray())
 }
 
+function Get-GuardFileStamp {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return '' }
+    try {
+        $fi = Get-Item -LiteralPath $Path -ErrorAction Stop
+        return ($fi.Length.ToString() + ':' + $fi.LastWriteTimeUtc.Ticks.ToString())
+    }
+    catch { return '' }
+}
+
 function Read-GuardCandidateNodes {
     param([string]$Path)
 
@@ -804,6 +814,7 @@ function Read-GuardCandidateNodes {
         TcpPorts  = [string[]]@()
         UdpPorts  = [string[]]@()
         UpdatedAt = ''
+        DbStamp   = ''
     }
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $empty }
 
@@ -859,6 +870,7 @@ function Read-GuardCandidateNodes {
         }
 
         $upd = if ($obj.PSObject.Properties['UpdatedAt'] -and $null -ne $obj.UpdatedAt) { [string]$obj.UpdatedAt } else { '' }
+        $dbSt = if ($obj.PSObject.Properties['DbStamp'] -and $null -ne $obj.DbStamp) { [string]$obj.DbStamp } else { '' }
         $isEnabled = (($ipList.Count -gt 0) -or ($v6List.Count -gt 0)) -and (($tcpList.Count -gt 0) -or ($udpList.Count -gt 0))
         return [pscustomobject]@{
             Enabled   = $isEnabled
@@ -867,6 +879,7 @@ function Read-GuardCandidateNodes {
             TcpPorts  = [string[]]$tcpList.ToArray()
             UdpPorts  = [string[]]$udpList.ToArray()
             UpdatedAt = $upd
+            DbStamp   = $dbSt
         }
     }
     catch {
@@ -880,7 +893,8 @@ function Write-GuardCandidateNodes {
         [AllowNull()][string[]]$Ips = @(),
         [AllowNull()][string[]]$Ipv6Ips = @(),
         [AllowNull()][string[]]$TcpPorts = @(),
-        [AllowNull()][string[]]$UdpPorts = @()
+        [AllowNull()][string[]]$UdpPorts = @(),
+        [string]$DbStamp = ''
     )
 
     $ipSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
@@ -911,6 +925,7 @@ function Write-GuardCandidateNodes {
 
     $payload = [pscustomobject]@{
         UpdatedAt = (Get-Date).ToString('o')
+        DbStamp   = $DbStamp
         Ips       = [string[]]$ipArr
         Ipv6Ips   = [string[]]$v6Arr
         TcpPorts  = [string[]]$tcpArr

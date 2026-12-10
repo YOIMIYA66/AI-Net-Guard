@@ -205,6 +205,7 @@ if (Test-Path -LiteralPath $edgePolicyKey) {
 # Captured before any write, with provenance, so rollback knows whether a value was the
 # user's or this project's.
 $browserPolicyBackup = New-GuardBrowserPolicyBackupEntries -Root $Root
+$chromePrivacyBackup = New-GuardChromePrivacyBackupEntries -Root $Root
 
 $backup = [pscustomobject]@{
     Version                    = '5.7'
@@ -223,6 +224,7 @@ $backup = [pscustomobject]@{
     Ipv4PrefixPolicy           = $v4PrefixBackup
     NtpServer                  = $ntpOrig
     BrowserPolicy              = $browserPolicyBackup
+    ChromePrivacyPolicy        = $chromePrivacyBackup
     ChromeDohMode              = $chromeDohBackup
     EdgeDohMode                = $edgeDohBackup
 }
@@ -387,7 +389,7 @@ if (-not $SkipNtp) {
     }
 }
 
-# ------------------------------------------------------------------ 6.5 Chromium WebRTC leak shield (all proxy cores: Xray/VLESS, sing-box/hy2, Mihomo)
+# ------------------------------------------------------------------ 6.5 Chromium WebRTC & Chrome DNS/prefetch privacy shield
 if (-not $SkipWebRtcPolicy) {
     Write-Step 'hardening Chromium WebRTC enterprise policy (disable_non_proxied_udp)'
     try {
@@ -406,6 +408,21 @@ if (-not $SkipWebRtcPolicy) {
     catch {
         Write-Host ('    WebRTC policy warning: ' + $_.Exception.Message) -ForegroundColor Yellow
     }
+}
+
+Write-Step 'hardening Chrome network prediction & built-in async DNS client policy'
+try {
+    $cpChanged = @(Set-GuardChromePrivacyPolicy -Root $Root)
+    if ($cpChanged.Count -gt 0) {
+        foreach ($c in $cpChanged) { Write-Host ('    ' + $c) }
+    }
+    else {
+        Write-Host ('    Chrome ' + $GuardBrowserPolicy.ChromeNetworkPredictionName + ' = ' + $GuardBrowserPolicy.ChromeNetworkPredictionValue)
+        Write-Host ('    Chrome ' + $GuardBrowserPolicy.ChromeBuiltInDnsName + ' = ' + $GuardBrowserPolicy.ChromeBuiltInDnsValue)
+    }
+}
+catch {
+    Write-Host ('    Chrome privacy policy warning: ' + $_.Exception.Message) -ForegroundColor Yellow
 }
 
 # ------------------------------------------------------------------ 7. flush + verify

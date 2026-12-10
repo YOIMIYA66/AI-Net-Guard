@@ -33,6 +33,7 @@ param(
     [switch]$SetSystemProxy,
     [switch]$ClearSystemProxy,
     [switch]$SyncNodeOnly,
+    [switch]$SyncCandidateNodes,
     [switch]$ForceCommit,
     [ValidateSet('', 'On', 'Off')][string]$TemporaryIpv6 = ''
 )
@@ -247,6 +248,37 @@ function Set-GuardSystemProxyState {
     }
 }
 
+function Update-GuardPolicyAutoSystemProxyFlag {
+    param([string]$RootDir, [bool]$Value)
+    $flagLock = $null
+    try {
+        $pf = Join-Path (Join-Path $RootDir 'backup') 'guard-policy.json'
+        if (-not (Test-Path -LiteralPath $pf)) { return }
+        if (Get-Command Enter-GuardWriteLock -ErrorAction SilentlyContinue) {
+            $flagLock = Enter-GuardWriteLock -TimeoutMs 10000
+        }
+        $raw = [System.IO.File]::ReadAllText($pf, [System.Text.Encoding]::UTF8)
+        $obj = $raw | ConvertFrom-Json
+        if (-not $obj) { return }
+        $obj | Add-Member -NotePropertyName 'AutoSystemProxy' -NotePropertyValue $Value -Force
+        $obj | Add-Member -NotePropertyName 'UpdatedAt' -NotePropertyValue (Get-Date).ToString('o') -Force
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        $tmp = $pf + '.tmp.' + $PID
+        [System.IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Depth 6) + [Environment]::NewLine, $utf8NoBom)
+        Move-Item -LiteralPath $tmp -Destination $pf -Force
+        $lg = Join-Path (Join-Path $RootDir 'backup') 'guard-policy.last-good.json'
+        if (Test-Path -LiteralPath $lg) {
+            Save-GuardPolicyLastGood -PolicyPath $pf -LastGoodPath $lg
+        }
+    }
+    catch { }
+    finally {
+        if ($flagLock -and (Get-Command Exit-GuardWriteLock -ErrorAction SilentlyContinue)) {
+            Exit-GuardWriteLock -Handle $flagLock
+        }
+    }
+}
+
 # ------------------------------------------------------------------ SetSystemProxy action
 if ($SetSystemProxy) {
     Write-Step 'configuring Windows WinINET system proxy (auto system proxy mode)'
@@ -256,6 +288,7 @@ if ($SetSystemProxy) {
         if ($res.V2rayNUpdated) {
             Write-Ok 'updated v2rayN config: SystemProxyItem.SysProxyType = 1 (Auto Config)'
         }
+        Update-GuardPolicyAutoSystemProxyFlag -RootDir $Root -Value $true
     }
     catch {
         Write-Warn ('WinINET update notice: ' + $_.Exception.Message)
@@ -275,6 +308,7 @@ if ($ClearSystemProxy) {
         if ($res.V2rayNUpdated) {
             Write-Ok 'updated v2rayN config: SystemProxyItem.SysProxyType = 0 (Clear)'
         }
+        Update-GuardPolicyAutoSystemProxyFlag -RootDir $Root -Value $false
     }
     catch {
         Write-Warn ('WinINET refresh notice: ' + $_.Exception.Message)
@@ -313,6 +347,7 @@ $policyDefaults = [ordered]@{
     PreferIpv4Prefix     = $true
     ZeroResidentMonitor  = $true
     AutoNodeSync         = $true
+    AutoSystemProxy      = $true
     AutoHealStaleProxy   = $true
     DomesticNtp          = $true
     HardenInstallAcl     = $true
@@ -395,6 +430,15 @@ if (-not $psExe -or -not (Test-Path -LiteralPath $psExe)) {
 if ($applyExitCode -eq 0 -and $SyncNodeOnly) {
     Write-Step 'forcing immediate proxy node & port sync'
     & $psExe -NoProfile -ExecutionPolicy Bypass -File (Get-PolicyScriptPath '10-sync-node-rule.ps1') -Root $Root -V2rayNRoot $V2rayNRoot
+    $applyExitCode = $LASTEXITCODE
+    if ($applyExitCode -eq 0) {
+        $applyExitCode = -1
+    }
+}
+
+if ($applyExitCode -eq 0 -and $SyncCandidateNodes) {
+    Write-Step 'scanning v2rayN database and refreshing candidate node whitelist'
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File (Get-PolicyScriptPath '10-sync-node-rule.ps1') -Root $Root -V2rayNRoot $V2rayNRoot -IncludeAllNodes
     $applyExitCode = $LASTEXITCODE
     if ($applyExitCode -eq 0) {
         $applyExitCode = -1
@@ -904,6 +948,10 @@ else {
             New-ItemProperty -Path $ePolKey -Name 'DnsOverHttpsMode' -Value 'off' -PropertyType String -Force | Out-Null
             Write-Ok 'BrowserDoh = OFF (Chrome & Edge DnsOverHttpsMode=off; DNS routed via TUN)'
         } catch { }
+        try {
+            $cpApplied = @(Set-GuardChromePrivacyPolicy -Root $Root)
+            Write-Ok ('ChromePrivacy = ON (NetworkPredictionOptions=2, BuiltInDnsClientEnabled=0' + $(if ($cpApplied.Count -gt 0) { ', updated=' + ($cpApplied -join ',') } else { '' }) + ')')
+        } catch { }
     }
     else {
         try {
@@ -924,7 +972,11 @@ else {
                 }
             }
         } catch { }
-        Write-Ok 'BrowserDoh = RESTORED (Chrome & Edge built-in DoH restored)'
+        try {
+            $rbCp = Remove-GuardChromePrivacyPolicy -Root $Root -BackupObject $dnsBackup
+            foreach ($rcp in @($rbCp.Changed)) { Write-Note ('ChromePrivacy restore: ' + $rcp) }
+        } catch { }
+        Write-Ok 'BrowserDoh & ChromePrivacy = RESTORED (Chrome & Edge built-in DoH/prefetch/async-DNS restored)'
     }
 
     # 2b. DisableSmhnr & DisableLlmnrNetbios (guard New-Item with Test-Path!)
@@ -1359,19 +1411,31 @@ if ($applyExitCode -eq 0) {
         }
     }
 
-    # ------------------------------------------------------------------ Enforce Default Auto System Proxy Mode (SysProxyType = 1, ProxyEnable = 1 when core ready)
-    Write-Step 'enforcing default auto system proxy mode (v2rayN SysProxyType = 1, dynamic local proxy port)'
-    try {
-        $spRes = Set-GuardSystemProxyState -Enable $true -V2Root $V2rayNRoot -OnlyEnableWinInetIfCoreReady
-        if ($spRes.WinInetApplied) {
-            Write-Ok ('system proxy verified: ProxyEnable = 1 (' + $spRes.ProxyServer + ', default auto-system-proxy mode for chained/residential nodes)')
+    # ------------------------------------------------------------------ Enforce System Proxy Policy (AutoSystemProxy ON/OFF)
+    if ($policy.AutoSystemProxy) {
+        Write-Step 'enforcing AutoSystemProxy = ON (v2rayN SysProxyType = 1, dynamic local proxy port)'
+        try {
+            $spRes = Set-GuardSystemProxyState -Enable $true -V2Root $V2rayNRoot -OnlyEnableWinInetIfCoreReady
+            if ($spRes.WinInetApplied) {
+                Write-Ok ('AutoSystemProxy = ON (ProxyEnable = 1, ' + $spRes.ProxyServer + ', compatible with chained/residential nodes)')
+            }
+            else {
+                Write-Warn ('proxy core not running right now; kept WinINET ProxyEnable = 0 to avoid dead proxy, and set v2rayN SysProxyType = 1 (will auto-enable ' + $spRes.ProxyServer + ' on launch)')
+            }
         }
-        else {
-            Write-Warn ('proxy core not running right now; kept WinINET ProxyEnable = 0 to avoid dead proxy, and set v2rayN SysProxyType = 1 (will auto-enable ' + $spRes.ProxyServer + ' on launch)')
+        catch {
+            Write-Warn ('system proxy verification notice: ' + $_.Exception.Message)
         }
     }
-    catch {
-        Write-Warn ('system proxy verification notice: ' + $_.Exception.Message)
+    else {
+        Write-Step 'enforcing AutoSystemProxy = OFF (clearing WinINET system proxy and setting v2rayN SysProxyType = 0)'
+        try {
+            $spRes = Set-GuardSystemProxyState -Enable $false -V2Root $V2rayNRoot
+            Write-Ok ('AutoSystemProxy = OFF (ProxyEnable = 0, updated hives=' + $spRes.UpdatedHives + ', pure TUN mode)')
+        }
+        catch {
+            Write-Warn ('system proxy clear notice: ' + $_.Exception.Message)
+        }
     }
 
     try { Clear-DnsClientCache -ErrorAction SilentlyContinue } catch { }

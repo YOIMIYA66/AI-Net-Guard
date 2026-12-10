@@ -761,7 +761,8 @@ elseif ($IncludeAllNodes -and $candPreview) {
     if ($candAllIps.Count -eq 0) {
         throw 'no valid public candidate node IPs found in guiNDB.db; refusing to clear/write empty candidate rules'
     }
-    Write-GuardCandidateNodes -Path $candFile -Ips $candPreview.Ips -Ipv6Ips $candIpv6 -TcpPorts $candPreview.TcpPorts -UdpPorts $candPreview.UdpPorts
+    $dbStamp = if (Get-Command Get-GuardFileStamp -ErrorAction SilentlyContinue) { Get-GuardFileStamp -Path (Join-Path $V2rayNRoot 'guiConfigs\guiNDB.db') } else { '' }
+    Write-GuardCandidateNodes -Path $candFile -Ips $candPreview.Ips -Ipv6Ips $candIpv6 -TcpPorts $candPreview.TcpPorts -UdpPorts $candPreview.UdpPorts -DbStamp $dbStamp
     Sync-AllowlistCoreRules -RulePrefix 'AI-Guard-Allow-Candidates-' -CoreMap $allCores -RemoteIps $candAllIps -TcpPortList $candPreview.TcpPorts -UdpPortList $candPreview.UdpPorts
     Write-Host ('[+] AI-Guard-Allow-Candidates-* updated (' + $candPreview.Ips.Count + ' IPv4 + ' + $candIpv6.Count + ' IPv6 across ' + $allCores.Count + ' core binary/binaries)') -ForegroundColor Green
 }

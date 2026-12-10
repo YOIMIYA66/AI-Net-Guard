@@ -21,9 +21,13 @@ $GuardBrowserPolicy = @{
     # every apply and is never restored from a backup, no matter what the backup says.
     LegacyWebRtcName       = 'WebRtcIPHandlingPolicy'
     WebRtcValue            = 'disable_non_proxied_udp'
-    ConflictUrlName        = 'WebRtcIPHandlingUrl'
-    ConflictLocalIpsSubkey = 'WebRtcLocalIpsAllowedUrls'
-    AtomicGroupsName       = 'PolicyAtomicGroupsEnabled'
+    ConflictUrlName              = 'WebRtcIPHandlingUrl'
+    ConflictLocalIpsSubkey       = 'WebRtcLocalIpsAllowedUrls'
+    AtomicGroupsName             = 'PolicyAtomicGroupsEnabled'
+    ChromeNetworkPredictionName  = 'NetworkPredictionOptions'
+    ChromeNetworkPredictionValue = 2
+    ChromeBuiltInDnsName         = 'BuiltInDnsClientEnabled'
+    ChromeBuiltInDnsValue        = 0
 }
 
 function Get-GuardBrowserPolicySchemaVersion {
@@ -50,6 +54,25 @@ function Get-GuardBrowserWebRtcTargets {
     return @(
         [pscustomobject]@{ Browser = 'Chrome'; Key = $GuardBrowserPolicy.ChromeKey; Name = $GuardBrowserPolicy.ChromeWebRtcName }
         [pscustomobject]@{ Browser = 'Edge';   Key = $GuardBrowserPolicy.EdgeKey;   Name = $GuardBrowserPolicy.EdgeWebRtcName }
+    )
+}
+
+function Get-GuardChromePrivacyTargets {
+    return @(
+        [pscustomobject]@{
+            Browser      = 'Chrome'
+            Key          = $GuardBrowserPolicy.ChromeKey
+            Name         = $GuardBrowserPolicy.ChromeNetworkPredictionName
+            Value        = [int]$GuardBrowserPolicy.ChromeNetworkPredictionValue
+            PropertyType = 'DWord'
+        }
+        [pscustomobject]@{
+            Browser      = 'Chrome'
+            Key          = $GuardBrowserPolicy.ChromeKey
+            Name         = $GuardBrowserPolicy.ChromeBuiltInDnsName
+            Value        = [int]$GuardBrowserPolicy.ChromeBuiltInDnsValue
+            PropertyType = 'DWord'
+        }
     )
 }
 
@@ -252,11 +275,130 @@ function Save-GuardBrowserPolicySnapshot {
 }
 
 # ------------------------------------------------------------------ apply / remove
-function Set-GuardBrowserWebRtcPolicy {
+function Update-GuardBrowserPolicyStateScoped {
+    param(
+        [string]$Root,
+        [array]$ScopeTargets,
+        [array]$NewEntries = @()
+    )
+    if (-not $Root) { return }
+    $existing = @(Get-GuardBrowserPolicyState -Root $Root)
+    $kept = @()
+    foreach ($e in $existing) {
+        if (-not $e) { continue }
+        $inScope = $false
+        foreach ($st in @($ScopeTargets)) {
+            if ($st -and $e.Key -eq $st.Key -and $e.Name -eq $st.Name) { $inScope = $true; break }
+        }
+        if (-not $inScope) { $kept += $e }
+    }
+    $merged = @($kept) + @($NewEntries)
+    Save-GuardBrowserPolicyState -Root $Root -Entries $merged
+}
+
+function New-GuardChromePrivacyBackupEntries {
+    param([string]$Root)
+    $state = Get-GuardBrowserPolicyState -Root $Root
+    $entries = @()
+    foreach ($t in (Get-GuardChromePrivacyTargets)) {
+        $p = Get-GuardBrowserPolicyProvenance -Key $t.Key -Name $t.Name -StateEntries $state
+        $entries += [pscustomobject]@{
+            Browser = $t.Browser
+            Key     = $t.Key
+            Name    = $t.Name
+            State   = $p.State
+            Value   = $p.Value
+            Kind    = $p.Kind
+        }
+    }
+    return $entries
+}
+
+function Set-GuardChromePrivacyPolicy {
     param([string]$Root = '', [switch]$NoStateUpdate)
+    $targets = @(Get-GuardChromePrivacyTargets)
     $changed = @()
     $written = @()
-    foreach ($t in (Get-GuardBrowserWebRtcTargets)) {
+    foreach ($t in $targets) {
+        if (-not (Test-Path -LiteralPath $t.Key)) { New-Item -Path $t.Key -Force | Out-Null }
+        $cur = Get-GuardBrowserPolicyValue -Key $t.Key -Name $t.Name
+        if (-not $cur -or ([string]$cur.Value -ne [string]$t.Value) -or ($cur.Kind -ne $t.PropertyType)) {
+            New-ItemProperty -Path $t.Key -Name $t.Name -Value ([int]$t.Value) -PropertyType DWord -Force | Out-Null
+            $changed += ($t.Browser + ':' + $t.Name + '=' + $t.Value)
+        }
+        $written += [pscustomobject]@{
+            Key       = $t.Key
+            Name      = $t.Name
+            Value     = [string]$t.Value
+            WrittenAt = (Get-Date).ToString('o')
+            WrittenBy = 'AI-Net-Guard'
+        }
+    }
+    if ($Root -and -not $NoStateUpdate) {
+        Update-GuardBrowserPolicyStateScoped -Root $Root -ScopeTargets $targets -NewEntries $written
+    }
+    return $changed
+}
+
+function Remove-GuardChromePrivacyPolicy {
+    param([string]$Root = '', $BackupObject = $null)
+    $targets = @(Get-GuardChromePrivacyTargets)
+    $changed = @()
+
+    if ($Root) {
+        try { Save-GuardBrowserPolicySnapshot -Root $Root -Reason 'before-chrome-privacy-policy-removal' | Out-Null } catch { }
+    }
+
+    $backupMap = @{}
+    if ($BackupObject -and $BackupObject.PSObject.Properties.Name -contains 'ChromePrivacyPolicy' -and $BackupObject.ChromePrivacyPolicy) {
+        foreach ($be in @($BackupObject.ChromePrivacyPolicy)) {
+            if ($be -and $be.Key -and $be.Name) {
+                $backupMap[($be.Key + '|' + $be.Name)] = $be
+            }
+        }
+    }
+
+    $state = if ($Root) { @(Get-GuardBrowserPolicyState -Root $Root) } else { @() }
+    foreach ($t in $targets) {
+        $mapKey = $t.Key + '|' + $t.Name
+        $cur = Get-GuardBrowserPolicyValue -Key $t.Key -Name $t.Name
+        if ($backupMap.ContainsKey($mapKey)) {
+            $be = $backupMap[$mapKey]
+            if ($be.State -eq 'UserSet' -and $null -ne $be.Value -and ([string]$be.Value -ne '')) {
+                if (-not (Test-Path -LiteralPath $t.Key)) { New-Item -Path $t.Key -Force | Out-Null }
+                $intVal = 0
+                if ([int]::TryParse([string]$be.Value, [ref]$intVal)) {
+                    New-ItemProperty -Path $t.Key -Name $t.Name -Value $intVal -PropertyType DWord -Force | Out-Null
+                    $changed += ('restored ' + $t.Key + ' ' + $t.Name + '=' + $intVal)
+                }
+            }
+            elseif ($cur) {
+                Remove-ItemProperty -Path $t.Key -Name $t.Name -ErrorAction SilentlyContinue
+                $changed += ('removed ' + $t.Key + ' ' + $t.Name)
+            }
+        }
+        else {
+            # Legacy backup without ChromePrivacyPolicy: only remove if provenance matches project-written state
+            $prov = Get-GuardBrowserPolicyProvenance -Key $t.Key -Name $t.Name -StateEntries $state
+            if ($cur -and $prov.State -eq 'ProjectCreated') {
+                Remove-ItemProperty -Path $t.Key -Name $t.Name -ErrorAction SilentlyContinue
+                $changed += ('removed ' + $t.Key + ' ' + $t.Name)
+            }
+        }
+    }
+
+    if ($Root) {
+        Update-GuardBrowserPolicyStateScoped -Root $Root -ScopeTargets $targets -NewEntries @()
+    }
+    return [pscustomobject]@{ Changed = @($changed) }
+}
+
+function Set-GuardBrowserWebRtcPolicy {
+    param([string]$Root = '', [switch]$NoStateUpdate)
+    $targets = @(Get-GuardBrowserWebRtcTargets)
+    $changed = @()
+    $written = @()
+    foreach ($t in $targets) {
         if (-not (Test-Path -LiteralPath $t.Key)) { New-Item -Path $t.Key -Force | Out-Null }
         $cur = Get-GuardBrowserPolicyValue -Key $t.Key -Name $t.Name
         if (-not $cur -or [string]$cur.Value -ne $GuardBrowserPolicy.WebRtcValue) {
@@ -277,7 +419,7 @@ function Set-GuardBrowserWebRtcPolicy {
         }
     }
     if ($Root -and -not $NoStateUpdate) {
-        Save-GuardBrowserPolicyState -Root $Root -Entries $written
+        Update-GuardBrowserPolicyStateScoped -Root $Root -ScopeTargets $targets -NewEntries $written
     }
     return $changed
 }
@@ -316,7 +458,7 @@ function Remove-GuardBrowserWebRtcPolicy {
     }
 
     if ($Root) {
-        Save-GuardBrowserPolicyState -Root $Root -Entries @()
+        Update-GuardBrowserPolicyStateScoped -Root $Root -ScopeTargets @(Get-GuardBrowserWebRtcTargets) -NewEntries @()
     }
     return [pscustomobject]@{ Changed = @($changed); Plan = $plan.Plan; LegacyIgnored = $plan.LegacyIgnored }
 }

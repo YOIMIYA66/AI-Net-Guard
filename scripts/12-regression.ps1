@@ -67,6 +67,7 @@ $guardPolicyDefaults = [ordered]@{
     PreferIpv4Prefix     = $true
     ZeroResidentMonitor  = $true
     AutoNodeSync         = $true
+    AutoSystemProxy      = $true
     AutoHealStaleProxy   = $true
     DomesticNtp          = $true
     HardenInstallAcl     = $true

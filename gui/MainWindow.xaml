@@ -190,11 +190,14 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="V2rayNPathLabel" Grid.Column="0" Text="v2rayN 目录：" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5" Margin="0,0,10,0"/>
                     <TextBox x:Name="V2rayNPathBox" Grid.Column="1" Style="{StaticResource AppleTextBoxStyle}" Height="34" VerticalContentAlignment="Center" TextChanged="V2rayNPathBox_TextChanged"/>
                     <Button x:Name="BrowseV2rayNBtn" Grid.Column="2" Style="{StaticResource SecondaryButtonStyle}" Content="浏览选择..." Height="34" Padding="14,0" FontSize="12" Margin="10,0,0,0" VerticalAlignment="Center" Click="BrowseV2rayNBtn_Click"/>
-                    <Border x:Name="V2rayNValidBadge" Grid.Column="3" Background="{StaticResource SuccessBgBrush}" CornerRadius="6" Height="28" Padding="10,0" Margin="10,0,0,0" VerticalAlignment="Center">
+                    <Button x:Name="SyncCandidatesBtn" Grid.Column="3" Style="{StaticResource SecondaryButtonStyle}" Content="刷新候选节点" Height="34" Padding="12,0" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"
+                            ToolTip="扫描 v2rayN 全部节点并刷新候选节点白名单，方便导入新订阅后直接批量真连接测速" Click="SyncCandidatesBtn_Click"/>
+                    <Border x:Name="V2rayNValidBadge" Grid.Column="4" Background="{StaticResource SuccessBgBrush}" CornerRadius="6" Height="28" Padding="10,0" Margin="10,0,0,0" VerticalAlignment="Center">
                         <TextBlock x:Name="V2rayNValidText" Text="已识别配置" Foreground="{StaticResource SuccessTextBrush}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     </Border>
                 </Grid>

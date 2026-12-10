@@ -977,3 +977,15 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
 2. **Xray 链式代理与多节点出站统一解析（`scripts/lib-guard-common.ps1`、`scripts/02-killswitch.ps1`、`scripts/07-mode.ps1`、`scripts/10-sync-node-rule.ps1`、`scripts/03-verify.ps1`、`scripts/12-regression.ps1`）**：
    - 统一收口至共享函数 `Get-GuardProxyConfigEndpoints`：同时解析 Xray 与 sing-box 全量代理出站，并识别 `streamSettings.sockopt.dialerProxy` / `proxySettings.tag` / sing-box `detour` 链式关系，仅对真正在物理网卡直连拨号的入口节点（及无链式依赖的多节点策略组）放行防火墙与 `/32` 路由，避免仅取首个出站导致遗漏入口 VPS 或多余暴露落地代理 IP。
 3. **新增行为级单测门禁（`tests/test-system-proxy-and-chain.ps1`、`gui/build.ps1`）**：验证 v2rayN v7/v6 端口探测、`ProxyOverride` 组装、Xray/sing-box 链式与多入口出站过滤、环回地址剔除及源码零硬编码 `10809` 约束。
+
+---
+
+### 16.28 候选节点白名单自动刷新、`AutoSystemProxy` 持久化开关与 Chrome 隐私策略加固
+
+1. **候选节点白名单自动刷新 + GUI 一键按钮（`scripts/lib-guard-common.ps1`、`scripts/10-sync-node-rule.ps1`、`scripts/07-mode.ps1`、`scripts/14-apply-policy.ps1`、`gui/MainWindow.xaml(.cs)`、`gui/Services/LocalizationService.cs`）**：
+   - `Write/Read-GuardCandidateNodes` 记录并回读 `guiNDB.db` 的 `DbStamp`（`length:ticks`）；当且仅当用户已启用 `backup\candidate-nodes.json`（保留 opt-in 边界）且检测到 `guiNDB.db` 变更时，`07-mode.ps1`（`Sync-CandidateNodesIfDbDrifted`）自动调用 `10-sync-node-rule.ps1 -IncludeAllNodes` 刷新候选规则并联动 `Foreign-Physical` 豁免；未变更时 0 开销。
+   - `14-apply-policy.ps1` 新增 `-SyncCandidateNodes` 快捷动作，GUI v2rayN 目录行新增「刷新候选节点 / Sync Candidates」一键按钮。
+2. **`AutoSystemProxy` 策略化持久化开关（`scripts/lib-guard-common.ps1`、`scripts/14-apply-policy.ps1`、`gui/Models/GuardPolicy.cs`、`gui/Services/SystemProbeService.cs`）**：
+   - 成为第 17 项持久化策略开关（三套预设默认 `true`，兼容旧 `guard-policy.json` 反序列化默认 `true`）；顶部横幅一键开关同步写回 `guard-policy.json` 与 `guard-policy.last-good.json`，避免下次部署被覆盖。
+3. **Chrome 隐私策略补齐（`scripts/lib-browser-policy.ps1`、`scripts/01-dns-hardening.ps1`、`scripts/07-mode.ps1`、`scripts/09-rollback.ps1`、`scripts/14-apply-policy.ps1`）**：
+   - 集中管理 Chrome `NetworkPredictionOptions = 2`（禁网络/DNS 预加载，与 Edge 对齐）及 `BuiltInDnsClientEnabled = 0`（禁 Chrome 内置异步 DNS 客户端），采用 SchemaVersion 2 来源归属与快照回滚（`UserSet` 原样恢复、`ProjectCreated` 清理，且与 WebRTC 状态互不覆盖）。

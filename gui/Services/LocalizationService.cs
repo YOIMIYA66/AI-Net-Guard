@@ -138,6 +138,8 @@ namespace AiNetGuard.Gui.Services
             // v2rayN Row
             ["V2rayNPathLabel"] = "v2rayN 目录：",
             ["BrowseBtn"] = "浏览选择...",
+            ["SyncCandidatesBtn"] = "刷新候选节点",
+            ["SyncCandidatesTip"] = "扫描 v2rayN 全部节点并刷新候选节点白名单，方便导入新订阅后直接批量真连接测速",
             ["V2rayNValid"] = "已识别配置",
             ["V2rayNInvalid"] = "未找到配置",
 
@@ -253,6 +255,8 @@ namespace AiNetGuard.Gui.Services
             // v2rayN Row
             ["V2rayNPathLabel"] = "v2rayN Path:",
             ["BrowseBtn"] = "Browse...",
+            ["SyncCandidatesBtn"] = "Sync Candidates",
+            ["SyncCandidatesTip"] = "Scan all v2rayN profiles and refresh the candidate-node firewall whitelist for batch latency testing",
             ["V2rayNValid"] = "Config Detected",
             ["V2rayNInvalid"] = "Config Not Found",
 
