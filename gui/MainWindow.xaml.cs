@@ -1674,7 +1674,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
 
             ExpandConsole();
             SetBusy(true, LocalizationService.IsEnglish ? "Preparing engine payload & applying guard policy..." : "正在校验引擎组件并应用所选防护策略...", BusyOperationKind.ApplyPolicy);
-            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] " + (LocalizationService.IsEnglish ? "Applying AI-Net-Guard v5.10.0 Guard Policy..." : "开始应用 AI-Net-Guard v5.10.0 防护配置...") + " ==========");
+            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] " + (LocalizationService.IsEnglish ? "Applying AI-Net-Guard v5.10.1 Guard Policy..." : "开始应用 AI-Net-Guard v5.10.1 防护配置...") + " ==========");
 
             try
             {
