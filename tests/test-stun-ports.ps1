@@ -669,6 +669,7 @@ try {
         param($st, $stageFn, $commitFn)
         & $stageFn $newJson
         $sawStagedRef.Value = (([System.IO.File]::ReadAllText($canPath)).Trim() -eq $newJson)
+        $st.SystemChangesStarted = $true
         throw 'simulated mid-apply failure'
     }
     $caseAOk = $sawStagedRef.Value -and (-not $resA.PolicyCommitted) -and ($resA.ExitCode -eq 5) -and ($resA.ErrorMessage -eq 'simulated mid-apply failure') -and `
@@ -677,6 +678,8 @@ try {
                (-not (Test-Path -LiteralPath $pendPath))
 
     # Case B: unhandled exception on initial deploy deletes uncommitted canonical file & leaves no last-good
+    Assert-True 'Failed transaction retains the partial-change indicator for callers' $resA.SystemChangesStarted
+
     Remove-Item -LiteralPath $canPath -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $lgPath -Force -ErrorAction SilentlyContinue
     [System.IO.File]::WriteAllText($pendPath, $newJson, $utf8NoBomTx)
@@ -1476,6 +1479,100 @@ c.commit(); c.close()
     finally {
         Remove-Item -LiteralPath $tmpDbDir -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+
+$applyPolicyRaw = [System.IO.File]::ReadAllText((Join-Path $repo 'scripts\14-apply-policy.ps1'), [System.Text.Encoding]::UTF8)
+$mode07Updated = [System.IO.File]::ReadAllText((Join-Path $repo 'scripts\07-mode.ps1'), [System.Text.Encoding]::UTF8)
+$repairExitOk = ($mode07Updated -match 'if \(\$script:repairFailed -or \$script:missingRules\.Count -gt 0\)') -and
+    ($mode07Updated -match 'if \(\$scriptExitCode -eq 0\) \{ \$scriptExitCode = 3 \}') -and
+    ($applyPolicyRaw -match "Label '07-mode\.ps1 sync'") -and
+    ($applyPolicyRaw -notmatch 'AllowedExitCodes')
+Assert-True '07-mode propagates automatic repair failures and policy apply rejects the nonzero result' $repairExitOk
+
+$physicalDnsVerifyOk = ($applyPolicyRaw -match 'Strict NRPT DoH physical DNS readback mismatch') -and
+    ($applyPolicyRaw -match 'ServerAddresses ''1\.1\.1\.1'' -ErrorAction Stop')
+Assert-True 'Strict NRPT DoH writes and reads back DNS on each active physical adapter' $physicalDnsVerifyOk
+
+$ciWorkflowRaw = [System.IO.File]::ReadAllText((Join-Path $repo '.github\workflows\ci.yml'), [System.Text.Encoding]::UTF8)
+$releaseWorkflowRaw = [System.IO.File]::ReadAllText((Join-Path $repo '.github\workflows\release-exe.yml'), [System.Text.Encoding]::UTF8)
+$actionLines = @(($ciWorkflowRaw + [Environment]::NewLine + $releaseWorkflowRaw) -split '\r?\n' |
+    Where-Object { $_ -match '^\s*uses:\s' })
+$allActionsPinned = ($actionLines.Count -gt 0) -and
+    (@($actionLines | Where-Object { $_ -notmatch '^\s*uses:\s+[^@]+@[0-9a-f]{40}\s+#\s+v\d' }).Count -eq 0)
+Assert-True 'CI and release workflows pin third-party actions to reviewed commit SHAs' $allActionsPinned
+
+$dependabotRaw = [System.IO.File]::ReadAllText((Join-Path $repo '.github\dependabot.yml'), [System.Text.Encoding]::UTF8)
+Assert-True 'Dependabot checks for pinned GitHub Actions updates weekly' ($dependabotRaw -match 'package-ecosystem: github-actions[\s\S]*interval: weekly')
+Assert-True 'CI runs the regression suite under PowerShell 7' (($ciWorkflowRaw -match 'shell:\s*pwsh') -and ($ciWorkflowRaw -match 'test-stun-ports\.ps1'))
+
+# Run the production configuration with DNS client cmdlets stubbed in a child scope.
+& {
+    $dns = @{ Doh = $null; Nrpt = $null; FailWrite = $false; Fallback = $false; WrongNamespace = $false; Adds = 0; Updates = 0; NrptAdds = 0 }
+
+    function Get-DnsClientDohServerAddress {
+        [CmdletBinding()]
+        param([string]$ServerAddress)
+        $dns.Doh
+    }
+    function Add-DnsClientDohServerAddress {
+        [CmdletBinding()]
+        param([string]$ServerAddress, [string]$DohTemplate, [bool]$AutoUpgrade, [bool]$AllowFallbackToUdp)
+        if ($dns.FailWrite) { throw 'simulated DoH write failure' }
+        $dns.Adds++
+        $dns.Doh = [pscustomobject]@{
+            ServerAddress = $ServerAddress
+            DohTemplate = $DohTemplate
+            AutoUpgrade = $AutoUpgrade
+            AllowFallbackToUdp = $AllowFallbackToUdp -or $dns.Fallback
+        }
+    }
+    function Set-DnsClientDohServerAddress {
+        [CmdletBinding()]
+        param([string]$ServerAddress, [string]$DohTemplate, [bool]$AutoUpgrade, [bool]$AllowFallbackToUdp)
+        $dns.Updates++
+        Add-DnsClientDohServerAddress @PSBoundParameters
+        $dns.Adds--
+    }
+    function Get-DnsClientNrptRule {
+        [CmdletBinding()]
+        param()
+        $dns.Nrpt
+    }
+    function Remove-DnsClientNrptRule {
+        [CmdletBinding()]
+        param([Parameter(ValueFromPipeline = $true)]$InputObject, [switch]$Force)
+        process { if ($InputObject) { $dns.Nrpt = $null } }
+    }
+    function Add-DnsClientNrptRule {
+        [CmdletBinding()]
+        param([string[]]$Namespace, [string[]]$NameServers, [string]$Comment)
+        $dns.NrptAdds++
+        $dns.Nrpt = [pscustomobject]@{
+            Namespace = if ($dns.WrongNamespace) { @('.example.invalid') } else { $Namespace }
+            NameServers = $NameServers
+            Comment = $Comment
+        }
+    }
+
+    $strictArgs = @{ ServerAddress = '1.1.1.1'; DohTemplate = 'https://cloudflare-dns.com/dns-query' }
+    Set-GuardStrictNrptDoh @strictArgs
+    Set-GuardStrictNrptDoh @strictArgs
+    Assert-True 'Strict DoH adds a resolver and global rule and preserves the matching NRPT rule on reapply' ($dns.Adds -eq 1 -and $dns.Updates -eq 1 -and $dns.NrptAdds -eq 1)
+
+    $dns.FailWrite = $true
+    $writeError = try { Set-GuardStrictNrptDoh @strictArgs } catch { $_.Exception.Message }
+    Assert-True 'Strict DoH propagates the DNS client write error before changing NRPT' ($writeError -eq 'simulated DoH write failure' -and $dns.NrptAdds -eq 1)
+
+    $dns.FailWrite = $false
+    $dns.Fallback = $true
+    $readError = try { Set-GuardStrictNrptDoh @strictArgs } catch { $_.Exception.Message }
+    Assert-True 'Strict DoH rejects unexpected UDP fallback before changing NRPT' ($readError -like 'DoH readback did not match*' -and $dns.NrptAdds -eq 1)
+
+    $dns.Fallback = $false
+    $dns.WrongNamespace = $true
+    $dns.Nrpt = $null
+    $nrptError = try { Set-GuardStrictNrptDoh @strictArgs } catch { $_.Exception.Message }
+    Assert-True 'Strict DoH rejects an NRPT rule with the wrong namespace on readback' ($nrptError -like 'Global AI-Guard NRPT rule readback did not match*')
 }
 
 Write-Host ' '

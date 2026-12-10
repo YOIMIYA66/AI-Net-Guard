@@ -246,26 +246,13 @@ elseif (-not $baseline.Dns) {
 
 # ------------------------------------------------------------------ 1. DoH / NRPT (opt-in)
 if ($UseNrpt) {
-    Write-Step ('registering DoH resolver ' + $DnsServer + ' (no plaintext fallback)')
-
-    if (-not (Get-Command Add-DnsClientDohServerAddress -ErrorAction SilentlyContinue)) {
-        throw 'This Windows build does not provide Add-DnsClientDohServerAddress (needs Windows 11 / Server 2022+).'
+    $libCommon = Join-Path $PSScriptRoot 'lib-guard-common.ps1'
+    if (-not (Test-Path -LiteralPath $libCommon)) {
+        $libCommon = Join-Path $Root 'scripts\lib-guard-common.ps1'
     }
-
-    $existing = Get-DnsClientDohServerAddress -ServerAddress $DnsServer -ErrorAction SilentlyContinue
-    if ($existing) {
-        Set-DnsClientDohServerAddress -ServerAddress $DnsServer -DohTemplate $DohTemplate -AllowFallbackToUdp $false -AutoUpgrade $true
-    }
-    else {
-        Add-DnsClientDohServerAddress -ServerAddress $DnsServer -DohTemplate $DohTemplate -AllowFallbackToUdp $false -AutoUpgrade $true
-    }
-
-    Write-Step 'creating NRPT rule: every name -> DoH, no per-adapter resolver'
-    Get-DnsClientNrptRule -ErrorAction SilentlyContinue |
-        Where-Object { $_.Comment -like 'AI-Guard*' } |
-        Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue
-
-    Add-DnsClientNrptRule -Namespace '.' -NameServers $DnsServer -Comment 'AI-Guard: DoH-only DNS' | Out-Null
+    . $libCommon
+    Write-Step ('configuring and verifying global NRPT DoH at ' + $DnsServer)
+    Set-GuardStrictNrptDoh -ServerAddress $DnsServer -DohTemplate $DohTemplate
 }
 else {
     Write-Step ('NRPT not requested: using v5.1 static adapter DNS (' + $DnsServer + ')')

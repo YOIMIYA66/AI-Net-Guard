@@ -91,8 +91,7 @@ function Invoke-GuardChild {
     param(
         [Parameter(Mandatory = $true)][string]$ScriptPath,
         [string[]]$ChildArgs = @(),
-        [string]$Label = '',
-        [int[]]$AllowedExitCodes = @(0)
+        [string]$Label = ''
     )
     if (-not (Test-Path -LiteralPath $ScriptPath)) {
         throw ('required script missing: ' + $ScriptPath)
@@ -100,7 +99,7 @@ function Invoke-GuardChild {
     $desc = if ($Label) { $Label } else { Split-Path -Leaf $ScriptPath }
     & $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ScriptPath @ChildArgs
     $rc = $LASTEXITCODE
-    if ($AllowedExitCodes -notcontains $rc) {
+    if ($rc -ne 0) {
         throw ($desc + ' failed (exit=' + $rc + ')')
     }
 }
@@ -428,6 +427,7 @@ if (-not $psExe -or -not (Test-Path -LiteralPath $psExe)) {
 }
 
 if ($applyExitCode -eq 0 -and $SyncNodeOnly) {
+    $txState.SystemChangesStarted = $true
     Write-Step 'forcing immediate proxy node & port sync'
     try {
         $global:LASTEXITCODE = 0
@@ -637,6 +637,7 @@ if ($isFreshInstall) {
         Write-Ok ('preflight passed (NIC=' + (($physUp | ForEach-Object { $_.Name }) -join ',') + ', TUN=' + $TunName + ':' + $tunAdapter.Status + ')')
 
         # Step 1: Capture pristine DNS baseline & apply selected DNS/IPv6/NTP switches
+        $txState.SystemChangesStarted = $true
         if (-not $hasDnsBaseline) {
             Write-Step 'step 1/4: capturing DNS/IPv6/NTP baseline and applying DNS policy'
             $dnsArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Get-PolicyScriptPath '01-dns-hardening.ps1'),
@@ -689,6 +690,10 @@ if ($isFreshInstall) {
             }
         }
 
+        elseif ($policy.StrictNrptDoh) {
+            Set-GuardStrictNrptDoh -ServerAddress $targetDns -DohTemplate 'https://cloudflare-dns.com/dns-query'
+        }
+
         # Step 2: Capture pristine Firewall baseline & install AI-Guard rules (with 30-min rollback safety net)
         if (-not $hasFwBaseline) {
             Write-Step 'step 2/4: capturing Firewall baseline and installing kernel WFP guard rules'
@@ -727,6 +732,7 @@ if ($isFreshInstall) {
 }
 else {
     # -------------------------------------------------------------- Incremental Update on Existing Deployment
+    $txState.SystemChangesStarted = $true
     $dnsBackup = Get-BaselineDnsObject
     $applyFwCache = if (Get-Command New-GuardFwReadCache -ErrorAction SilentlyContinue) { New-GuardFwReadCache -Prefix 'AI-Guard-' } else { $null }
     $useApplyCom = [bool]($applyFwCache -and $applyFwCache.ComReady)
@@ -759,6 +765,7 @@ else {
         if (-not $policy.DisablePhysicalIpv6)  { $ksArgs += '-SkipIpv6Block' }
         if (-not $policy.QuarantineRogueAllow) { $ksArgs += '-KeepExistingAllowRules' }
         & $psExe @ksArgs
+        if ($LASTEXITCODE -ne 0) { throw ('02-killswitch.ps1 repair exited with code ' + $LASTEXITCODE) }
         if (Get-Command New-GuardFwReadCache -ErrorAction SilentlyContinue) {
             $applyFwCache = New-GuardFwReadCache -Prefix 'AI-Guard-'
             $useApplyCom = [bool]($applyFwCache -and $applyFwCache.ComReady)
@@ -967,23 +974,8 @@ else {
         if (-not $activeTunNow) {
             Write-Warn 'TUN is currently OFF; Strict NRPT DoH (1.1.1.1) will block DNS resolution until TUN is turned ON.'
         }
-        try {
-            $existingDoh = Get-DnsClientDohServerAddress -ServerAddress '1.1.1.1' -ErrorAction SilentlyContinue
-            if ($existingDoh) {
-                Set-DnsClientDohServerAddress -ServerAddress '1.1.1.1' -DohTemplate 'https://cloudflare-dns.com/dns-query' -AllowFallbackToUdp $false -AutoUpgrade $true -ErrorAction Stop
-            }
-            else {
-                Add-DnsClientDohServerAddress -ServerAddress '1.1.1.1' -DohTemplate 'https://cloudflare-dns.com/dns-query' -AllowFallbackToUdp $false -AutoUpgrade $true -ErrorAction Stop
-            }
-        }
-        catch { }
-        @(Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -like 'AI-Guard*' }) |
-            Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue
-        Add-DnsClientNrptRule -Namespace '.' -NameServers '1.1.1.1' -Comment 'AI-Guard-NRPT' | Out-Null
-        foreach ($pa in (Get-PhysicalAdaptersAll)) {
-            try { Set-DnsClientServerAddress -InterfaceAlias $pa.Name -ServerAddresses '1.1.1.1' -ErrorAction SilentlyContinue } catch { }
-        }
-        Write-Ok 'StrictNrptDoh = ON (global DoH-only NRPT 1.1.1.1 active)'
+        Set-GuardStrictNrptDoh -ServerAddress $targetDns -DohTemplate 'https://cloudflare-dns.com/dns-query'
+        Write-Note 'StrictNrptDoh = ON; active physical DNS is verified before policy commit'
     }
     else {
         $oldNrpt = @(Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -like 'AI-Guard*' })
@@ -1407,6 +1399,16 @@ else {
 
 # ------------------------------------------------------------------ Common Finalization (Mode Pass, ACL before Tasks, Tasks, Deferred Commit)
 if ($applyExitCode -eq 0) {
+    if ($policy.StrictNrptDoh) {
+        foreach ($pa in @(Get-PhysicalAdaptersAll | Where-Object { $_.Status -eq 'Up' })) {
+            Set-DnsClientServerAddress -InterfaceAlias $pa.Name -ServerAddresses '1.1.1.1' -ErrorAction Stop
+            $dnsState = @(Get-DnsClientServerAddress -InterfaceIndex $pa.ifIndex -AddressFamily IPv4 -ErrorAction Stop |
+                ForEach-Object { @($_.ServerAddresses) })
+            if (($dnsState.Count -ne 1) -or ($dnsState[0] -ne '1.1.1.1')) {
+                throw ('Strict NRPT DoH physical DNS readback mismatch on ' + $pa.Name + ': ' + ($dnsState -join ','))
+            }
+        }
+    }
     Write-Step 'synchronizing proxy node & multi-core companion firewall rules'
     $syncNodeScript = Get-PolicyScriptPath '10-sync-node-rule.ps1'
     $v2ConfigFile = Join-Path $V2rayNRoot 'binConfigs\config.json'
@@ -1437,10 +1439,7 @@ if ($applyExitCode -eq 0) {
     try {
         $modeSyncArgs = @('-Root', $Root, '-V2rayNRoot', $V2rayNRoot, '-DnsServer', $targetDns, '-Quiet')
         if ([bool]$policy.AllowCnDirect) { $modeSyncArgs += '-ClearProtectedLock' }
-        Invoke-GuardChild -ScriptPath (Get-PolicyScriptPath '07-mode.ps1') -ChildArgs $modeSyncArgs -Label '07-mode.ps1 sync' -AllowedExitCodes @(0, 3)
-        if ($LASTEXITCODE -eq 3) {
-            $applyErrors.Add('07-mode.ps1 reported missing companion firewall rules (exit=3)')
-        }
+        Invoke-GuardChild -ScriptPath (Get-PolicyScriptPath '07-mode.ps1') -ChildArgs $modeSyncArgs -Label '07-mode.ps1 sync'
     }
     catch {
         $applyErrors.Add($_.Exception.Message)
@@ -1616,6 +1615,10 @@ if ($txResult -and $txResult.ErrorMessage) {
 }
 if ($txResult) {
     $applyExitCode = $txResult.ExitCode
+    if ($txResult.SystemChangesStarted -and (-not $txResult.PolicyCommitted) -and ($applyExitCode -ne -1)) {
+        Write-Warn 'Policy application was incomplete. Some Windows settings may already have changed.'
+        Write-Warn 'After correcting the reported error, reapply the desired policy or use the uninstall/rollback action to restore the original baseline.'
+    }
     if ($txResult.CanonicalStaged -and (-not $txResult.PolicyCommitted) -and ($applyExitCode -eq 0 -or $applyExitCode -eq -1)) {
         $applyExitCode = 5
     }

@@ -18,7 +18,7 @@
       * 0 resident powershell.exe processes by default: AI-Guard-Mode-Event wakes
         on Windows NetworkProfile Event ID 10000/10001, Boot, AND Sleep / Modern
         Standby Resume (Power-Troubleshooter 1 / Kernel-Power 107, 507);
-        AI-Guard-Mode-Fallback runs a ~90 ms zero-CIM fast check every 60 minutes.
+        AI-Guard-Mode-Fallback runs a quiet zero-CIM verification every 60 minutes.
       * Hands-free multi-core automatic node sync (default ON): <0.3 ms timestamp
         check on v2rayN binConfigs\config.json; supports BOTH Xray and sing-box
         (including Hysteria2 port-hopping ranges), auto-binds the active core
@@ -647,10 +647,10 @@ function Get-InstallAclIssues([string]$Path) {
 }
 
 function Get-FirewallRuleAnalysis {
-    # Single-pass pure registry scan (~80 ms, zero CIM):
+    # Single-pass pure registry scan without CIM:
     #   1) checks AI-Guard-* rule existence & Active=TRUE
     #   2) captures raw registry strings for AI-Guard-* rules (for 0-CIM node & core verification)
-    #   3) detects any non-AI-Guard active Outbound Allow rules (+0 ms extra I/O)
+    #   3) detects any non-AI-Guard active Outbound Allow rules in the same pass
     $states = @{}
     $rawByRule = @{}
     $rogues = New-Object System.Collections.Generic.List[object]
@@ -1960,7 +1960,7 @@ function Install-WatchdogTasks {
         Say '[+] registered zero-resident event task: AI-Guard-Mode-Event (NetworkProfile 10000/10001 + SleepResume + Boot)'
     }
 
-    # Low-frequency periodic self-heal fallback (default every 60 min; ~90 ms zero-CIM fast check)
+    # Low-frequency periodic self-heal fallback (default every 60 min; quiet zero-CIM verification)
     $fbMin = [math]::Max(5, $FallbackMinutes)
     $fAction = New-ScheduledTaskAction -Execute 'powershell.exe' `
         -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $modePath + '" -Mode Auto -Quiet -Root "' + $Root + '" -V2rayNRoot "' + $V2rayNRoot + '" -TunName "' + $TunName + '" -DnsServer "' + $DnsServer + '"' + $extraFlags)
@@ -2852,7 +2852,7 @@ function Ensure-Guard {
         Remove-Item -LiteralPath (Join-Path $Root 'backup\legacy-rules-cleaned.flag') -Force -ErrorAction SilentlyContinue
     }
 
-    # 3. single-pass registry rule audit (~80 ms, zero CIM)
+    # 3. single-pass registry rule audit without CIM
     $analysis = Get-FirewallRuleAnalysis
     $ruleStates = $analysis.States
     $cnExists = $ruleStates.ContainsKey($cnRuleName)
@@ -3784,23 +3784,27 @@ if (-not $handledEarly) {
             if ($script:repairedItems.Count -gt 0) {
                 Write-MonitorLog ('auto-repaired: ' + ($script:repairedItems -join ', '))
             }
-            elseif (-not $OnNetworkEvent -and $Quiet) {
+            elseif (-not $OnNetworkEvent -and $Quiet -and -not $script:repairFailed -and $script:missingRules.Count -eq 0) {
                 Write-MonitorLog 'periodic fast verify ok (0 CIM loaded)'
             }
 
             $label = if ($protectedLockActive) { 'Protected (locked)' } elseif ($tunUp) { 'Guard (proxy on)' } else { 'Guard (proxy off)' }
-            if ($protectedLockActive) {
-                Say ('[+] ' + $label + ': static guard intact, CN direct disabled by Protected lock (full self-healing active)')
-                Write-State -Label $label -CnEnabled $false -Sig $sig -TunState $tunUp -Missing $script:missingRules -B1 $script:B1State
-            }
-            elseif ($sig -eq 'POLICY-NO-CN') {
-                Say ('[+] ' + $label + ': static guard intact, strict global lock (CN direct disabled by policy)')
-                Write-State -Label $label -CnEnabled $false -Sig $sig -TunState $tunUp -Missing $script:missingRules -B1 $script:B1State
+            if ($script:repairFailed -or $script:missingRules.Count -gt 0) {
+                $label += ' (repair incomplete)'
+                if ($scriptExitCode -eq 0) { $scriptExitCode = 3 }
+                $warning = 'WARNING: automatic repair incomplete'
+                if ($script:missingRules.Count -gt 0) {
+                    $warning += '; missing companion rules: ' + ($script:missingRules -join ',')
+                }
+                Write-MonitorLog $warning
+                Write-Host $warning -ForegroundColor Yellow
+                if ($scriptExitCode -eq 0) { $scriptExitCode = 3 }
             }
             else {
-                Say ('[+] ' + $label + ': static guard intact, CN direct allowed, foreign blocked')
-                Write-State -Label $label -CnEnabled $true -Sig $sig -TunState $tunUp -Missing $script:missingRules -B1 $script:B1State
+                Say ('[+] ' + $label + ': static guard intact')
             }
+            $cnEnabled = (-not $protectedLockActive) -and ($sig -ne 'POLICY-NO-CN')
+            Write-State -Label $label -CnEnabled $cnEnabled -Sig $sig -TunState $tunUp -Missing $script:missingRules -B1 $script:B1State
 
             if ($Upgrade) {
                 Install-WatchdogTasks
@@ -3814,10 +3818,6 @@ if (-not $handledEarly) {
                 Write-EventCoalesceState -MetaPath $eventCoalesceFile -NetFp $ensuredFp.NetFingerprint -FullFp $ensuredFp.FullFingerprint
             }
 
-            if ($script:missingRules.Count -gt 0) {
-                Write-MonitorLog ('WARNING: missing companion rules: ' + ($script:missingRules -join ','))
-                $scriptExitCode = 3
-            }
         }
 }
 }

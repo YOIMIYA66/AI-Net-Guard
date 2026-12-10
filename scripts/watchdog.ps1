@@ -16,7 +16,7 @@
       * when a new physical adapter comes up (e.g. Wi-Fi reconnect or USB phone
         hotspot), immediately runs a quiet guard check so DNS (223.5.5.5) and
         IPv6 disablement apply right away;
-      * every VerifyMinutes runs 07-mode.ps1 -Mode Auto -Quiet (~0.1-0.3 s).
+      * every VerifyMinutes runs 07-mode.ps1 -Mode Auto -Quiet.
 
     Log: <Root>\logs\watchdog.log
 #>
@@ -79,7 +79,7 @@ function Invoke-QuietVerify([string]$Reason) {
         $code = $LASTEXITCODE
         if ($code -eq 0) { Log ($Reason + ': ok (static guard intact)') }
         elseif ($code -eq 2) { Log ($Reason + ': CN list invalid -> Protected (fail closed)') }
-        elseif ($code -eq 3) { Log ($Reason + ': WARNING - one or more companion firewall rules missing (check mode-state.json)') }
+        elseif ($code -eq 3) { Log ($Reason + ': WARNING - automatic repair incomplete (check watchdog.log and mode-state.json)') }
         else { Log ($Reason + ': WARNING - 07-mode.ps1 exited with code ' + $code) }
     }
     catch {
