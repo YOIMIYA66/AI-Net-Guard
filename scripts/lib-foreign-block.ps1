@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.9.10 - shared helper for explicit physical-NIC foreign IPv4 and IPv6 block rules
+# AI-Net-Guard v5.10.0 - shared helper for explicit physical-NIC foreign IPv4 and IPv6 block rules
 # Pure ASCII script. Dot-sourced by 02-killswitch.ps1, 07-mode.ps1, 10-sync-node-rule.ps1, 14-apply-policy.ps1.
 #
 # Why this exists:
@@ -99,6 +99,20 @@ function Sync-ForeignPhysicalIpv6BlockRule {
     if ($physClean.Count -eq 0) { return $false }
 
     $v6Scopes = @('2000::/3')
+    if (-not $Force) {
+        try {
+            $fwComV6 = New-Object -ComObject HNetCfg.FwPolicy2
+            $rComV6 = $fwComV6.Rules.Item($ruleName)
+            if ($rComV6 -and [bool]$rComV6.Enabled -and [int]$rComV6.Action -eq 0) {
+                $curIfCom = @()
+                if ($null -ne $rComV6.Interfaces) {
+                    $curIfCom = @($rComV6.Interfaces | Where-Object { $_ -and ([string]$_ -ine 'Any') } | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+                }
+                if (($curIfCom -join ',') -eq ($physClean -join ',')) { return $false }
+            }
+        }
+        catch { }
+    }
     $oldRule = Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
     if ($oldRule) {
         if (-not $Force -and $oldRule.Enabled -eq 'True' -and $oldRule.Action -eq 'Block') {
@@ -163,6 +177,20 @@ function Sync-ForeignPhysicalBlockRule {
             # rebuilt - with a delete/recreate gap - on every single run.
             $oldSig = [System.IO.File]::ReadAllText($metaFile, [System.Text.Encoding]::UTF8).Trim()
             if ($oldSig -eq $wantSig) {
+                $comFastOk = $false
+                try {
+                    $fwComCheck = New-Object -ComObject HNetCfg.FwPolicy2
+                    $exCom = $null
+                    try { $exCom = $fwComCheck.Rules.Item($ruleName) } catch { }
+                    $exComV6 = $null
+                    try { $exComV6 = $fwComCheck.Rules.Item('AI-Guard-Block-Foreign-Physical-IPv6') } catch { }
+                    $v6ComOk = if ($BlockPhysicalIpv6) { [bool]($exComV6 -and [bool]$exComV6.Enabled) } else { (-not $exComV6 -or (-not [bool]$exComV6.Enabled)) }
+                    if ($exCom -and [bool]$exCom.Enabled -and $v6ComOk) {
+                        $comFastOk = $true
+                    }
+                }
+                catch { }
+                if ($comFastOk) { return $false }
                 $existing = Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
                 $existingV6 = Get-NetFirewallRule -Name 'AI-Guard-Block-Foreign-Physical-IPv6' -ErrorAction SilentlyContinue
                 $v6StateOk = if ($BlockPhysicalIpv6) { [bool]($existingV6 -and $existingV6.Enabled -eq 'True') } else { (-not $existingV6 -or $existingV6.Enabled -ne 'True') }

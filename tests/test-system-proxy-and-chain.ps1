@@ -339,6 +339,54 @@ try {
         $st = [System.IO.File]::ReadAllText((Join-Path $repoRoot $sf), [System.Text.Encoding]::UTF8)
         Assert-True ($st -match 'Get-GuardProxyConfigEndpoints') ($sf + ' routes outbound parsing through Get-GuardProxyConfigEndpoints')
     }
+
+    # ------------------------------------------------------------------ 7. Global Write Lock contention hardening (v5.10.0)
+    $payloadCs = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\Services\PayloadAndRunnerService.cs'), [System.Text.Encoding]::UTF8)
+    Assert-True ($payloadCs -match 'GlobalWriteLockDefaultTimeoutMs\s*=\s*120000') 'PayloadAndRunnerService raises global write lock timeout to 120s'
+    Assert-True ($payloadCs -match 'pendingWrites\.Count\s*==\s*0' -and ($payloadCs.IndexOf('pendingWrites.Count == 0') -lt $payloadCs.IndexOf('AcquireGlobalWriteLock(GlobalWriteLockDefaultTimeoutMs'))) 'ExtractEmbeddedPayload skips acquiring global write lock when 0 files differ'
+    Assert-True ($payloadCs -match 'GlobalWriteLockPollSliceMs' -and $payloadCs -match 'mtx\.WaitOne\(sliceMs\)') 'AcquireGlobalWriteLock polls in slices with progress logging'
+
+    $libText = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\lib-guard-common.ps1'), [System.Text.Encoding]::UTF8)
+    Assert-True ($libText -match '\[int\]\$TimeoutMs\s*=\s*120000') 'lib-guard-common.ps1 defaults Enter-GuardWriteLock timeout to 120s'
+    Assert-True ($applyText -match 'Enter-GuardWriteLock\s+-TimeoutMs\s+120000') '14-apply-policy.ps1 waits up to 120s for global write lock'
+    Assert-True ($mode07Text -match 'Enter-GuardWriteLock\s+-TimeoutMs\s+90000') '07-mode.ps1 waits up to 90s for global write lock'
+
+    $sync10Text = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\10-sync-node-rule.ps1'), [System.Text.Encoding]::UTF8)
+    Assert-True ($sync10Text -match 'ThreadPoolExecutor' -and $sync10Text -match 'ProxyHandler\(\{\}\)') '10-sync-node-rule.ps1 resolves candidate domains in parallel via direct DoH'
+    Assert-True ($sync10Text -match 'candidate scan complete:') '10-sync-node-rule.ps1 emits progress logs during candidate refresh'
+
+    $mainXamlText = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\MainWindow.xaml'), [System.Text.Encoding]::UTF8)
+    Assert-True ($mainXamlText -match 'x:Name="BusyProgressPanel"' -and $mainXamlText -match 'x:Name="BusyProgressBar"' -and $mainXamlText -match 'x:Name="BusyProgressScale"') 'MainWindow.xaml defines dedicated BusyProgressPanel, BusyProgressScale, and BusyProgressBar in footer'
+    Assert-True ($mainCsText -match 'UpdateBusyProgressFromLog' -and $mainCsText -match 'CompleteBusyTask' -and $mainCsText -match 'RenderBusyProgressUi' -and $mainCsText -match 'DismissBusyProgressAsync') 'MainWindow.xaml.cs drives progress strip, stage milestones, timer freeze, and unified smooth dismiss'
+    Assert-True ($mainCsText -notmatch '\u7ea6\u9700\s*25') 'MainWindow.xaml.cs avoids inaccurate fixed 25s regression ETA'
+    Assert-True ($applyText -match '& \(Get-PolicyScriptPath ''10-sync-node-rule\.ps1''\) -Root \$Root -V2rayNRoot \$V2rayNRoot -IncludeAllNodes') '14-apply-policy.ps1 runs 10-sync-node-rule.ps1 -IncludeAllNodes in-process for live log streaming'
+
+    # ------------------------------------------------------------------ 8. COM firewall read-cache & diff-skip helpers (v5.10.0 perf)
+    $normA = @(ConvertTo-GuardNormalizedAddrSet -Values '198.51.100.10-198.51.100.10,192.168.1.0/255.255.255.0,172.18.0.1/32,LocalSubnet')
+    Assert-Eq ($normA -join ',') '172.18.0.1,192.168.1.0/24,198.51.100.10,localsubnet' 'ConvertTo-GuardNormalizedAddrSet normalizes COM ranges, dotted masks, /32, and LocalSubnet'
+
+    $normP = @(ConvertTo-GuardNormalizedPortSet -Values '443,35000:39000,25000-25000,60000')
+    Assert-Eq ($normP -join ',') '25000,35000-39000,443,60000' 'ConvertTo-GuardNormalizedPortSet normalizes colons, degenerate ranges, and sorts ports'
+
+    $mockComRule = [pscustomobject]@{
+        Enabled         = $true
+        Action          = 1
+        Direction       = 2
+        Protocol        = 6
+        Profiles        = 0x7FFFFFFF
+        ApplicationName = 'D:\v2rayN\bin\xray\xray.exe'
+        RemoteAddresses = '198.51.100.10-198.51.100.10,203.0.113.20-203.0.113.20'
+        LocalAddresses  = '*'
+        RemotePorts     = '443,8443'
+        Interfaces      = $null
+    }
+    Assert-True (Test-GuardFwComRuleMatch -ComRule $mockComRule -Enabled $true -Action 1 -Direction 2 -Protocol 6 -Program 'd:\v2rayn\bin\xray\xray.exe' -RemoteAddress @('203.0.113.20', '198.51.100.10') -RemotePort @('8443', '443') -InterfaceAlias @('Any')) 'Test-GuardFwComRuleMatch returns true for equivalent rule regardless of order or casing'
+    Assert-True (-not (Test-GuardFwComRuleMatch -ComRule $mockComRule -Enabled $true -Action 1 -Direction 2 -Protocol 6 -Program 'D:\v2rayN\bin\xray\xray.exe' -RemoteAddress @('198.51.100.10') -RemotePort @('443', '8443') -InterfaceAlias @('Any'))) 'Test-GuardFwComRuleMatch detects missing remote IP'
+    Assert-True (-not (Test-GuardFwComRuleMatch -ComRule $mockComRule -Enabled $true -Action 1 -Direction 2 -Protocol 17 -Program 'D:\v2rayN\bin\xray\xray.exe' -RemoteAddress @('203.0.113.20', '198.51.100.10') -RemotePort @('443', '8443') -InterfaceAlias @('Any'))) 'Test-GuardFwComRuleMatch detects protocol mismatch'
+    Assert-True ($sync10Text -match 'New-GuardFwReadCache' -and $sync10Text -match 'Test-GuardFwComRuleMatch') '10-sync-node-rule.ps1 uses COM firewall read-cache and diff-skip'
+    Assert-True ($applyText -match 'New-GuardFwReadCache' -and $applyText -match 'Test-GuardFwComRuleMatch') '14-apply-policy.ps1 uses COM firewall read-cache and diff-skip'
+    $foreignLibText = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\lib-foreign-block.ps1'), [System.Text.Encoding]::UTF8)
+    Assert-True ($foreignLibText -match 'HNetCfg\.FwPolicy2') 'lib-foreign-block.ps1 uses COM fast path on unchanged signature'
 }
 finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

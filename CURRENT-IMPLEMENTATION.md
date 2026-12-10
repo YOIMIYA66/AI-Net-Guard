@@ -1,9 +1,9 @@
-# AI-Net-Guard 实现方案与持续审查文档（v5.9.10 · 冻结期终审封板版）
+# AI-Net-Guard 实现方案与持续审查文档（v5.10.0 · 自动系统代理、链式出站与锁等待加固版）
 
 > 运行环境：Windows 11 24H2（PowerShell 5.1 & PowerShell 7.x 双引擎兼容）
 > 代理环境：v2rayN 7.x / Xray + sing-box + Mihomo（自动探测 v2rayN 安装路径或通过 `$env:V2RAYN_ROOT` / `-V2rayNRoot` 指定）
 > 节点同步：**v5.8.1 默认开启多内核自动同步**（支持 `sing-box` 多出站/hy2 `server_ports` 端口跳跃、双核心 DoH 伴生规则、域名周期刷新与旧 `/32` 路由清理）
-> 版本状态：**v5.9.10 冻结期终审封板版**（基于 Gemini + Claude + Qoder 国模双引擎交叉终审：收口断网/唤醒空网卡阻塞、+800 ms TUN 翻转完整收敛、双网卡同网关 `/32` 迁移、切热点清 DNS 缓存、CN 异常完整重建海外阻断、DoH `-Program` 绑定、SMHNR/NetBIOS 彻底回滚、GUI 只读探针防误删与自检防假绿，详见 16.26）
+> 版本状态：**v5.10.0**（默认自动设置系统代理与动态端口探测、Xray/sing-box 链式出站统一解析、候选节点白名单 `DbStamp` 自动刷新与 GUI 一键按钮、`AutoSystemProxy` 第 17 项持久化开关、Chrome/Edge WebRTC 策略键名修正与 Chrome 隐私策略补齐、GUI 载荷无变更免拿锁与 120 秒分段锁等待加固，详见 16.27–16.29）
 > 默认部署目录：`C:\AI-Net-Guard`（内置 `backup\v54-migrated.flag` 零触控自迁移引擎）
 
 ---
@@ -989,3 +989,24 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
    - 成为第 17 项持久化策略开关（三套预设默认 `true`，兼容旧 `guard-policy.json` 反序列化默认 `true`）；顶部横幅一键开关同步写回 `guard-policy.json` 与 `guard-policy.last-good.json`，避免下次部署被覆盖。
 3. **Chrome 隐私策略补齐（`scripts/lib-browser-policy.ps1`、`scripts/01-dns-hardening.ps1`、`scripts/07-mode.ps1`、`scripts/09-rollback.ps1`、`scripts/14-apply-policy.ps1`）**：
    - 集中管理 Chrome `NetworkPredictionOptions = 2`（禁网络/DNS 预加载，与 Edge 对齐）及 `BuiltInDnsClientEnabled = 0`（禁 Chrome 内置异步 DNS 客户端），采用 SchemaVersion 2 来源归属与快照回滚（`UserSet` 原样恢复、`ProjectCreated` 清理，且与 WebRTC 状态互不覆盖）。
+
+---
+
+### 16.29 v5.10.0：全局写入锁争用加固与版本发布（2026-12-10）
+
+针对重启 `v2rayN` / 切换链式节点后紧接点击 GUI“应用配置”偶发撞上后台 `AI-Guard-Mode-Event` 冷启动 CIM 同步（45–75 秒）导致 30 秒锁超时中止的场景：
+
+1. **GUI 载荷提取无变更免拿锁 + 120 秒分段等待与实时提示（`gui/Services/PayloadAndRunnerService.cs`、`gui/MainWindow.xaml.cs`）**：
+   - `ExtractEmbeddedPayload` 先执行只读 SHA-256 预扫描，若所有内嵌文件均已一致且无需写入，直接跳过 `Global\AI-Net-Guard-PolicyEngine` 写锁；需要写入时采用 3 秒切片等待最长 `120000` ms，并在控制台周期输出等待提示，获取锁后再次核验哈希防止并发重复覆盖。
+   - 节点同步、候选节点刷新、系统代理一键切换等 GUI 按钮统一接入 `AppendLog` 以展示等待状态。
+2. **脚本写锁超时对齐（`scripts/lib-guard-common.ps1`、`scripts/02-killswitch.ps1`、`scripts/07-mode.ps1`、`scripts/09-rollback.ps1`、`scripts/10-sync-node-rule.ps1`、`scripts/14-apply-policy.ps1`）**：
+   - 前台脚本与共享默认值提升至 `120000` ms，后台事件脚本 `07-mode.ps1` 提升至 `90000` ms，策略标志快写提升至 `30000` ms。
+3. **候选节点域名并行 DoH 解析与实时流式日志（`scripts/10-sync-node-rule.ps1`、`scripts/14-apply-policy.ps1`）**：
+   - 将 `Get-V2rayNCandidateNodes` 的域名解析由串行逐条请求改为在同一次 Python 只读查询中以 12 并发 `ThreadPoolExecutor` 直连 `https://223.5.5.5/resolve` 并行解析（失败域名仍保留 PowerShell `Resolve-NodeDomainSafe` 兜底及公网 IP 校验），36 个候选域名耗时从约 72 秒降至 6.45 秒，并输出分阶段进度日志。
+   - `14-apply-policy.ps1` 的 `-SyncNodeOnly` / `-SyncCandidateNodes` 改为同进程直接调用 `10-sync-node-rule.ps1`，消除嵌套子进程 4 KB 管道缓冲与二次冷启动开销，确保控制台与进度条实时逐行推进。
+4. **COM `HNetCfg.FwPolicy2` 防火墙读取缓存与无变更跳过（`scripts/lib-guard-common.ps1`、`scripts/10-sync-node-rule.ps1`、`scripts/lib-foreign-block.ps1`、`scripts/14-apply-policy.ps1`）**：
+   - 新增 `New-GuardFwReadCache`、`Get-GuardFwComRule`、`Get-GuardFwCimRuleCached`、`ConvertTo-GuardNormalizedAddrSet`、`ConvertTo-GuardNormalizedPortSet`、`Test-GuardFwComRuleMatch`，以单次 ~83–93 ms COM 扫描替代此前数十次 ~3.8 s/次的 `Get-NetFirewallRule` 串行查询；已完全一致的规则直接跳过写入，仅在实际变更时懒加载一次 CIM 规则并通过官方 `NetSecurity` cmdlet 落盘，保持 `MSFT_NetFirewallRule.Name` 与既有安全边界 100% 不变。
+5. **GUI 底部独立执行进度条与统一平滑收起动效（`gui/MainWindow.xaml`、`gui/MainWindow.xaml.cs`）**：
+   - 底部操作栏上方新增独立可折叠执行进度区 `BusyProgressPanel`（空闲零开销折叠；执行时展示完整阶段标题、右侧等宽 `百分比 · mm:ss` 计时与 7 px 扁平圆角 `BusyProgressBar` 平滑动画），为全部 8 类 GUI 操作映射真实日志里程碑（仅等待后台写锁时切换不确定态），移除不准确的“约需 25 秒”固定预估。
+   - 新增 `CompleteBusyTask`（在任何完成/异常弹窗打开前立即停表并定格 100%）与统一的 `DismissBusyProgressAsync`（无弹窗任务停留 750 ms、有弹窗任务在用户关闭弹窗后停留 380 ms，随后以 `ScaleY + Opacity` 240 ms 平滑折叠收起），消除不同任务收尾割裂与突然消失感；WPF 冒烟测试第 9 项同步校验完整生命周期与 `gui-preview-busy.png` 渲染。
+6. **版本升级至 `v5.10.0` 并补齐单测与发布说明（`docs/releases/v5.10.0.md`、`tests/test-system-proxy-and-chain.ps1`）**。

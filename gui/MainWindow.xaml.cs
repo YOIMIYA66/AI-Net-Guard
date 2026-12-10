@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using AiNetGuard.Gui.Models;
@@ -23,7 +24,27 @@ namespace AiNetGuard.Gui
 
         private readonly string _smokeTestOutDir;
         private readonly Dictionary<string, CheckBox> _toggleBoxes = new Dictionary<string, CheckBox>(StringComparer.OrdinalIgnoreCase);
+        private enum BusyOperationKind
+        {
+            None,
+            ApplyPolicy,
+            SyncNode,
+            SyncCandidates,
+            ToggleSysProxy,
+            Regression,
+            LeakCheck,
+            Uninstall,
+            Rescue
+        }
+
         private DispatcherTimer _autoTelemetryTimer;
+        private DispatcherTimer _busyElapsedTimer;
+        private Stopwatch _busyStopwatch;
+        private BusyOperationKind _busyOpKind = BusyOperationKind.None;
+        private bool _busyFinished;
+        private string _busyStageLabel = "";
+        private string _lastBusyClock = "";
+        private int? _busyProgressPercent;
 
         private LiveSystemSnapshot _snapshot;
         private GuardPolicy _appliedPolicy;
@@ -152,6 +173,7 @@ namespace AiNetGuard.Gui
         {
             base.OnClosed(e);
             _autoTelemetryTimer?.Stop();
+            _busyElapsedTimer?.Stop();
         }
 
         private async void MainWindow_ContentRendered(object sender, EventArgs e)
@@ -378,6 +400,27 @@ namespace AiNetGuard.Gui
                 _draftPolicy = loaded.Clone();
             }
 
+            SyncUiFromState();
+        }
+
+        private async Task RefreshDashboardAsync(bool reloadPolicy)
+        {
+            string currentV2Input = V2rayNPathBox?.Text?.Trim() ?? "";
+            bool needReload = reloadPolicy || _draftPolicy == null || _appliedPolicy == null;
+            var probed = await Task.Run(() =>
+            {
+                LiveSystemSnapshot snap = SystemProbeService.Probe(DefaultInstallRoot, currentV2Input);
+                GuardPolicy loaded = (needReload || !snap.IsDeployed)
+                    ? SystemProbeService.LoadOrInferPolicy(DefaultInstallRoot, snap)
+                    : null;
+                return Tuple.Create(snap, loaded);
+            });
+            _snapshot = probed.Item1;
+            if (probed.Item2 != null)
+            {
+                _appliedPolicy = probed.Item2.Clone();
+                _draftPolicy = probed.Item2.Clone();
+            }
             SyncUiFromState();
         }
 
@@ -1075,12 +1118,13 @@ namespace AiNetGuard.Gui
         }
 
 
-        private void SetBusy(bool busy, string statusText = "")
+        private void SetBusy(bool busy, string statusText = "", BusyOperationKind opKind = BusyOperationKind.None)
         {
             _isBusy = busy;
             ApplyBtn.IsEnabled = !busy;
             UninstallBtn.IsEnabled = !busy && (_snapshot != null && (_snapshot.IsDeployed || _snapshot.BaselineExists));
             RegressionBtn.IsEnabled = !busy && (_snapshot != null && _snapshot.IsDeployed);
+            LeakCheckBtn.IsEnabled = !busy;
             RefreshBtn.IsEnabled = !busy;
             RescueBtn.IsEnabled = !busy;
             SyncNodeNowBtn.IsEnabled = !busy;
@@ -1095,14 +1139,486 @@ namespace AiNetGuard.Gui
                 cb.IsEnabled = !busy;
             }
 
-            if (busy && !string.IsNullOrEmpty(statusText))
+            if (busy)
             {
-                string shortText = statusText.Length > 20 ? statusText.Substring(0, 18) + "..." : statusText;
-                SetFooterStatusPill(shortText, statusText, StatusTone.Accent);
+                _busyOpKind = opKind;
+                _busyFinished = false;
+                _lastBusyClock = "";
+                _busyStageLabel = string.IsNullOrWhiteSpace(statusText)
+                    ? (LocalizationService.IsEnglish ? "Working..." : "正在执行...")
+                    : statusText.Trim();
+                _busyProgressPercent = 5;
+                _busyStopwatch = Stopwatch.StartNew();
+
+                if (BusyProgressPanel != null)
+                {
+                    BusyProgressPanel.BeginAnimation(UIElement.OpacityProperty, null);
+                    BusyProgressScale?.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    BusyProgressPanel.Visibility = Visibility.Visible;
+                    if (string.IsNullOrEmpty(_smokeTestOutDir))
+                    {
+                        BusyProgressPanel.Opacity = 0;
+                        if (BusyProgressScale != null) BusyProgressScale.ScaleY = 0;
+                        var fadeIn = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
+                        {
+                            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                        };
+                        var expandY = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
+                        {
+                            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                        };
+                        BusyProgressPanel.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+                        BusyProgressScale?.BeginAnimation(ScaleTransform.ScaleYProperty, expandY);
+                    }
+                    else
+                    {
+                        BusyProgressPanel.Opacity = 1;
+                        if (BusyProgressScale != null) BusyProgressScale.ScaleY = 1;
+                    }
+                }
+                ApplyBusyProgressTone(StatusTone.Accent);
+                if (BusyProgressBar != null)
+                {
+                    BusyProgressBar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty, null);
+                    BusyProgressBar.IsIndeterminate = false;
+                    BusyProgressBar.Value = 5;
+                }
+
+                if (_busyElapsedTimer == null)
+                {
+                    _busyElapsedTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(200) };
+                    _busyElapsedTimer.Tick += (_, __) =>
+                    {
+                        if (!_isBusy || _busyFinished) return;
+                        string nowClock = FormatElapsedClock(_busyStopwatch != null ? _busyStopwatch.Elapsed : TimeSpan.Zero);
+                        if (!string.Equals(nowClock, _lastBusyClock, StringComparison.Ordinal))
+                        {
+                            RenderBusyProgressUi();
+                        }
+                    };
+                }
+                _busyElapsedTimer.Start();
+                RenderBusyProgressUi();
             }
-            else if (!busy)
+            else
             {
+                _busyElapsedTimer?.Stop();
+                _busyStopwatch?.Stop();
+                _busyOpKind = BusyOperationKind.None;
+                _busyFinished = false;
+                _busyStageLabel = "";
+                _lastBusyClock = "";
+                _busyProgressPercent = null;
+                if (BusyProgressBar != null)
+                {
+                    BusyProgressBar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty, null);
+                    BusyProgressBar.IsIndeterminate = false;
+                    BusyProgressBar.Value = 0;
+                }
+                if (BusyProgressPanel != null)
+                {
+                    BusyProgressPanel.BeginAnimation(UIElement.OpacityProperty, null);
+                    BusyProgressScale?.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    BusyProgressPanel.Opacity = 1;
+                    if (BusyProgressScale != null) BusyProgressScale.ScaleY = 1;
+                    BusyProgressPanel.Visibility = Visibility.Collapsed;
+                }
                 UpdateFooterHintAndButtons();
+            }
+        }
+
+        private async Task DismissBusyProgressAsync(bool afterModal = false)
+        {
+            if (!_isBusy || BusyProgressPanel == null || BusyProgressPanel.Visibility != Visibility.Visible) return;
+
+            int holdMs = !string.IsNullOrEmpty(_smokeTestOutDir)
+                ? 40
+                : (afterModal ? 380 : 750);
+            if (holdMs > 0)
+            {
+                await Task.Delay(holdMs);
+            }
+
+            if (!_isBusy || BusyProgressPanel == null || BusyProgressPanel.Visibility != Visibility.Visible) return;
+
+            int collapseMs = !string.IsNullOrEmpty(_smokeTestOutDir) ? 60 : 240;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+            var fadeOut = new DoubleAnimation
+            {
+                To = 0,
+                Duration = TimeSpan.FromMilliseconds(collapseMs),
+                EasingFunction = ease
+            };
+            var shrinkY = new DoubleAnimation
+            {
+                To = 0,
+                Duration = TimeSpan.FromMilliseconds(collapseMs),
+                EasingFunction = ease
+            };
+            BusyProgressPanel.BeginAnimation(UIElement.OpacityProperty, fadeOut);
+            BusyProgressScale?.BeginAnimation(ScaleTransform.ScaleYProperty, shrinkY);
+            await Task.Delay(collapseMs + 20);
+        }
+
+        private void CompleteBusyTask(StatusTone tone, string finishedLabel)
+        {
+            if (!_isBusy) return;
+            _busyFinished = true;
+            _busyElapsedTimer?.Stop();
+            _busyStopwatch?.Stop();
+            _busyProgressPercent = 100;
+            if (!string.IsNullOrWhiteSpace(finishedLabel))
+            {
+                _busyStageLabel = finishedLabel.Trim();
+            }
+
+            ApplyBusyProgressTone(tone);
+            if (BusyProgressBar != null)
+            {
+                BusyProgressBar.IsIndeterminate = false;
+                AnimateBusyProgressTo(100);
+            }
+            RenderBusyProgressUi(tone);
+        }
+
+        private void ApplyBusyProgressTone(StatusTone tone)
+        {
+            Brush brush;
+            switch (tone)
+            {
+                case StatusTone.Success:
+                    brush = (Brush)FindResource("SuccessBrush");
+                    break;
+                case StatusTone.Warning:
+                    brush = (Brush)FindResource("WarnBrush");
+                    break;
+                case StatusTone.Danger:
+                    brush = (Brush)FindResource("DangerBrush");
+                    break;
+                default:
+                    brush = (Brush)FindResource("AccentBrush");
+                    break;
+            }
+            if (BusyProgressBar != null) BusyProgressBar.Foreground = brush;
+            if (BusyProgressDot != null) BusyProgressDot.Fill = brush;
+            if (BusyProgressMetaText != null) BusyProgressMetaText.Foreground = brush;
+        }
+
+        private void AnimateBusyProgressTo(double targetValue)
+        {
+            if (BusyProgressBar == null) return;
+            double clamped = Math.Max(0, Math.Min(100, targetValue));
+            var anim = new DoubleAnimation
+            {
+                To = clamped,
+                Duration = TimeSpan.FromMilliseconds(220),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            BusyProgressBar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty, anim);
+        }
+
+        private static string FormatElapsedClock(TimeSpan elapsed)
+        {
+            int totalSec = Math.Max(0, (int)elapsed.TotalSeconds);
+            int mins = totalSec / 60;
+            int secs = totalSec % 60;
+            return $"{mins:D2}:{secs:D2}";
+        }
+
+        private void RenderBusyProgressUi(StatusTone? overridePillTone = null)
+        {
+            if (!_isBusy) return;
+            TimeSpan elapsed = _busyStopwatch != null ? _busyStopwatch.Elapsed : TimeSpan.Zero;
+            string clock = FormatElapsedClock(elapsed);
+            _lastBusyClock = clock;
+            bool en = LocalizationService.IsEnglish;
+
+            if (BusyProgressStageText != null)
+            {
+                BusyProgressStageText.Text = _busyStageLabel;
+            }
+            if (BusyProgressMetaText != null)
+            {
+                if (_busyProgressPercent.HasValue)
+                {
+                    BusyProgressMetaText.Text = $"{_busyProgressPercent.Value}% · {clock}";
+                }
+                else
+                {
+                    BusyProgressMetaText.Text = (en ? "Waiting" : "等待中") + $" · {clock}";
+                }
+            }
+
+            if (_busyFinished)
+            {
+                StatusTone pillTone = overridePillTone ?? StatusTone.Success;
+                string donePill = (en ? "Done" : "已完成") + $" · {clock}";
+                SetFooterStatusPill(donePill, _busyStageLabel + $" ({clock})", pillTone);
+            }
+            else
+            {
+                string runPill = _busyProgressPercent.HasValue
+                    ? (en ? $"Running {_busyProgressPercent.Value}%" : $"执行中 {_busyProgressPercent.Value}%")
+                    : (en ? "Waiting lock..." : "等待写锁...");
+                SetFooterStatusPill(runPill, _busyStageLabel + $" · {clock}", StatusTone.Accent);
+            }
+        }
+
+        private void UpdateBusyProgressFromLog(string line)
+        {
+            if (!_isBusy || _busyFinished || string.IsNullOrWhiteSpace(line)) return;
+
+            bool en = LocalizationService.IsEnglish;
+            int? nextPct = null;
+            string nextStage = null;
+            bool indeterminate = false;
+
+            if (line.IndexOf("等待全局写入锁释放", StringComparison.Ordinal) >= 0)
+            {
+                indeterminate = true;
+                nextStage = en ? "Waiting for background self-healing lock..." : "检测到后台自愈正在同步，等待全局写入锁释放...";
+            }
+            else if (line.IndexOf("[载荷引擎]", StringComparison.Ordinal) >= 0)
+            {
+                nextPct = 12;
+                nextStage = en ? "Engine scripts ready" : "引擎脚本校验就绪";
+            }
+            else
+            {
+                switch (_busyOpKind)
+                {
+                    case BusyOperationKind.ApplyPolicy:
+                        if (line.IndexOf("applying firewall & routing boundary policy", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 22;
+                            nextStage = en ? "Applying firewall & routing boundary..." : "正在应用防火墙与分流边界策略...";
+                        }
+                        else if (line.IndexOf("applying DNS & leak-shield policy", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 36;
+                            nextStage = en ? "Applying DNS, Chrome privacy & WebRTC shield..." : "正在应用 DNS、浏览器隐私与 WebRTC 防泄漏...";
+                        }
+                        else if (line.IndexOf("applying IPv6 & dual-stack precedence policy", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 50;
+                            nextStage = en ? "Applying IPv6 & dual-stack precedence..." : "正在应用 IPv6 与双栈优先级策略...";
+                        }
+                        else if (line.IndexOf("synchronizing proxy node", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 64;
+                            nextStage = en ? "Synchronizing multi-core proxy node rules..." : "正在同步代理节点与多核伴生防火墙规则...";
+                        }
+                        else if (line.IndexOf("synchronizing active guard state", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 78;
+                            nextStage = en ? "Synchronizing guard state, ACL & self-healing tasks..." : "正在同步防泄漏状态、目录 ACL 与事件自愈任务...";
+                        }
+                        else if (line.IndexOf("enforcing AutoSystemProxy", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 90;
+                            nextStage = en ? "Configuring automatic Windows system proxy..." : "正在配置 Windows 自动系统代理...";
+                        }
+                        else if (line.IndexOf("[SUCCESS]", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 98;
+                            nextStage = en ? "Refreshing live dashboard..." : "配置写入完成，正在刷新仪表盘...";
+                        }
+                        break;
+
+                    case BusyOperationKind.SyncCandidates:
+                        if (line.IndexOf("scanning v2rayN database", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 22;
+                            nextStage = en ? "Starting candidate node refresh..." : "正在启动候选节点扫描引擎...";
+                        }
+                        else if (line.IndexOf("loading active firewall rules", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 34;
+                            nextStage = en ? "Loading active Windows firewall rules..." : "正在加载当前防火墙节点规则...";
+                        }
+                        else if (line.IndexOf("reading v2rayN database and resolving candidate domains", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 46;
+                            nextStage = en ? "Resolving candidate node domains in parallel (DoH)..." : "正在 12 并发 DoH 解析全部候选节点域名...";
+                        }
+                        else if (line.IndexOf("candidate scan complete:", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 72;
+                            nextStage = en ? "Domain scan complete, syncing candidate firewall rules..." : "域名解析完成，正在写入候选白名单防火墙规则...";
+                        }
+                        else if (line.IndexOf("AI-Guard-Allow-Candidates-* updated", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 86;
+                            nextStage = en ? "Candidate rules updated, checking foreign-block exemptions..." : "候选规则已更新，正在同步物理口海外阻断豁免...";
+                        }
+                        else if (line.IndexOf("refreshing physical-NIC foreign block", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 line.IndexOf("AI-Guard-Block-Foreign-Physical updated", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 94;
+                            nextStage = en ? "Finalizing physical-NIC foreign-block exemptions..." : "正在完成物理口海外阻断豁免同步...";
+                        }
+                        break;
+
+                    case BusyOperationKind.SyncNode:
+                        if (line.IndexOf("forcing immediate proxy node", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 25;
+                            nextStage = en ? "Reading active v2rayN config.json..." : "正在解析当前 v2rayN 活跃节点配置...";
+                        }
+                        else if (line.IndexOf("loading active firewall rules", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 48;
+                            nextStage = en ? "Updating proxy node firewall rules..." : "正在更新当前节点与多核防火墙规则...";
+                        }
+                        else if (line.IndexOf("allowed IPs:", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 75;
+                            nextStage = en ? "Applying active node & /32 route rules..." : "正在写入放行 IP 与 /32 路由规则...";
+                        }
+                        else if (line.IndexOf("AI-Guard-Block-Foreign-Physical updated", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 94;
+                            nextStage = en ? "Finalizing node synchronization..." : "正在收尾校验节点放行状态...";
+                        }
+                        break;
+
+                    case BusyOperationKind.Regression:
+                        if (line.IndexOf("--- 1. static state", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 14;
+                            nextStage = en ? "[1/7] Auditing static firewall, DNS, IPv6 & browser policies..." : "[1/7] 正在检查静态防火墙、DNS、IPv6 与浏览器策略...";
+                        }
+                        else if (line.IndexOf("--- 2. task health", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 28;
+                            nextStage = en ? "[2/7] Verifying event tasks & zero-RAM footprint..." : "[2/7] 正在检查后台事件自愈任务与零常驻内存...";
+                        }
+                        else if (line.IndexOf("--- 3. functional", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 42;
+                            nextStage = en ? "[3/7] Probing physical NIC direct block & TUN datapath..." : "[3/7] 正在探测物理网卡直连阻断与 TUN 数据面...";
+                        }
+                        else if (line.IndexOf("--- 4. WFP", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 56;
+                            nextStage = en ? "[4/7] Auditing Windows Filtering Platform (WFP) filters..." : "[4/7] 正在审计 Windows WFP 内核过滤器...";
+                        }
+                        else if (line.IndexOf("--- 5. DNS capture", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 70;
+                            nextStage = en ? "[5/7] Running live 10s DNS packet-capture leak check..." : "[5/7] 正在执行 10 秒实机 DNS 抓包防泄漏验证...";
+                        }
+                        else if (line.IndexOf("--- 6. Proxy core direct egress", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 84;
+                            nextStage = en ? "[6/7] Verifying proxy core direct CN whitelist egress..." : "[6/7] 正在验证代理核心国内白名单直连出站...";
+                        }
+                        else if (line.IndexOf("--- 7. geoip failure drill", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 92;
+                            nextStage = en ? "[7/7] Running corrupt GeoIP fail-closed drill..." : "[7/7] 正在执行 GeoIP 损坏 Fail-Closed 安全演练...";
+                        }
+                        else if (line.IndexOf("=== RESULT:", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 98;
+                            nextStage = en ? "Summarizing regression report..." : "全链路体检完成，正在汇总报告...";
+                        }
+                        break;
+
+                    case BusyOperationKind.LeakCheck:
+                        if (line.IndexOf("WebRTC physical NIC", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 25;
+                            nextStage = en ? "Checking firewall & WebRTC rules..." : "正在校验防火墙与 WebRTC 阻断规则...";
+                        }
+                        else if (line.IndexOf("Windows mDNS", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 45;
+                            nextStage = en ? "Checking browser DoH & Windows mDNS..." : "正在校验浏览器 DoH 与 mDNS 状态...";
+                        }
+                        else if (line.IndexOf("Active TUN Adapter", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 line.IndexOf("No active TUN", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 62;
+                            nextStage = en ? "Probing direct physical NIC TCP & STUN UDP block..." : "正在执行物理网卡直连 TCP 与 STUN UDP 阻断实测...";
+                        }
+                        else if (line.IndexOf("--- Proxy / TUN Datapath Check", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 80;
+                            nextStage = en ? "Probing domestic & overseas AI connectivity..." : "正在探测国内外与 AI 服务连通性...";
+                        }
+                        else if (line.IndexOf("--- 4b. Egress identity", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 92;
+                            nextStage = en ? "Checking domestic vs overseas egress split..." : "正在核对国内外出口分流状态...";
+                        }
+                        break;
+
+                    case BusyOperationKind.Uninstall:
+                        if (line.IndexOf("removed scheduled task", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("terminated watchdog", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 24;
+                            nextStage = en ? "Removing background tasks..." : "正在清理后台自愈计划任务...";
+                        }
+                        else if (line.IndexOf("importing firewall backup", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 line.IndexOf("firewall baseline imported", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 46;
+                            nextStage = en ? "Restoring Windows firewall baseline..." : "正在还原 Windows 防火墙基线...";
+                        }
+                        else if (line.IndexOf("re-enabling", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 68;
+                            nextStage = en ? "Re-enabling original outbound allow rules..." : "正在恢复原有出站放行规则...";
+                        }
+                        else if (line.IndexOf("DNS", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 line.IndexOf("IPv6", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 line.IndexOf("browser", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 84;
+                            nextStage = en ? "Restoring DNS, IPv6 & browser policies..." : "正在还原 DNS、IPv6 与浏览器策略...";
+                        }
+                        break;
+
+                    case BusyOperationKind.ToggleSysProxy:
+                        if (line.IndexOf("system proxy", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            nextPct = 70;
+                            nextStage = en ? "Refreshing WinINET & v2rayN proxy settings..." : "正在同步 WinINET 与 v2rayN 系统代理设置...";
+                        }
+                        break;
+
+                    case BusyOperationKind.Rescue:
+                        nextPct = Math.Min(92, (_busyProgressPercent ?? 15) + 12);
+                        break;
+                }
+            }
+
+            if (indeterminate)
+            {
+                _busyProgressPercent = null;
+                if (BusyProgressBar != null)
+                {
+                    BusyProgressBar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty, null);
+                    BusyProgressBar.IsIndeterminate = true;
+                }
+            }
+            else if (nextPct.HasValue)
+            {
+                int val = Math.Max(_busyProgressPercent ?? 5, nextPct.Value);
+                _busyProgressPercent = val;
+                if (BusyProgressBar != null)
+                {
+                    BusyProgressBar.IsIndeterminate = false;
+                    AnimateBusyProgressTo(val);
+                }
+            }
+
+            if (!string.IsNullOrEmpty(nextStage))
+            {
+                _busyStageLabel = nextStage;
+                RenderBusyProgressUi();
             }
         }
 
@@ -1123,6 +1639,7 @@ namespace AiNetGuard.Gui
                 }
                 LogTextBox.AppendText(line);
                 LogTextBox.ScrollToEnd();
+                UpdateBusyProgressFromLog(line);
             }));
         }
 
@@ -1156,8 +1673,8 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
             }
 
             ExpandConsole();
-            SetBusy(true, "正在释放引擎组件并应用所选策略，请稍候...");
-            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] " + (LocalizationService.IsEnglish ? "Applying AI-Net-Guard v5.9.10 Guard Policy..." : "开始应用 AI-Net-Guard v5.9.10 防护配置...") + " ==========");
+            SetBusy(true, LocalizationService.IsEnglish ? "Preparing engine payload & applying guard policy..." : "正在校验引擎组件并应用所选防护策略...", BusyOperationKind.ApplyPolicy);
+            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] " + (LocalizationService.IsEnglish ? "Applying AI-Net-Guard v5.10.0 Guard Policy..." : "开始应用 AI-Net-Guard v5.10.0 防护配置...") + " ==========");
 
             try
             {
@@ -1178,18 +1695,18 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 }
 
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
-                RefreshDashboard(reloadPolicy: true);
+                await RefreshDashboardAsync(reloadPolicy: true);
 
                 if (code == 0)
                 {
-                    AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 配置应用成功 (exit=0) ==========");
-                    SetFooterStatusPill(
-                        LocalizationService.IsEnglish ? "Policy applied" : "配置已成功应用",
-                        LocalizationService.IsEnglish ? "Policy applied to Windows kernel and self-healing tasks" : "配置已成功应用并写入系统内核与持久化策略！",
-                        StatusTone.Success);
+                    string elapsed = FormatElapsedClock(_busyStopwatch?.Elapsed ?? TimeSpan.Zero);
+                    CompleteBusyTask(StatusTone.Success, LocalizationService.IsEnglish ? "Guard policy applied successfully" : "防护配置已成功应用并写入系统内核");
+                    AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 配置应用成功 (exit=0, 耗时 {elapsed}) ==========");
+                    await DismissBusyProgressAsync(afterModal: false);
                 }
                 else
                 {
+                    CompleteBusyTask(StatusTone.Warning, LocalizationService.IsEnglish ? $"Policy apply exited with code {code}" : $"策略应用结束 (exit={code})");
                     AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 执行结束 (exit={code}) ==========");
                     await ShowNativeAlertAsync(
                         "策略应用提示",
@@ -1197,10 +1714,12 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                         okText: "我知道了",
                         isSuccess: false,
                         subtitle: "应用执行报告");
+                    await DismissBusyProgressAsync(afterModal: true);
                 }
             }
             catch (Exception ex)
             {
+                CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Policy apply failed" : "应用策略发生异常");
                 AppendLog("[异常] " + ex.Message);
                 await ShowNativeAlertAsync(
                     "应用策略异常",
@@ -1208,6 +1727,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     okText: "关闭",
                     isSuccess: false,
                     subtitle: "执行异常");
+                await DismissBusyProgressAsync(afterModal: true);
             }
             finally
             {
@@ -1221,13 +1741,13 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
             if (!EnsureAdminOrPromptElevate()) return;
 
             ExpandConsole();
-            SetBusy(true, "正在同步当前代理节点与端口...");
+            SetBusy(true, LocalizationService.IsEnglish ? "Synchronizing active proxy node & ports..." : "正在同步当前代理节点与端口规则...", BusyOperationKind.SyncNode);
             AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 立即同步代理节点规则 ==========");
 
             try
             {
                 string v2Root = (V2rayNPathBox.Text ?? "").Trim();
-                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, null));
+                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, AppendLog));
                 string applyScript = GetScriptPath("14-apply-policy.ps1");
                 var args = new List<string> { "-Root", DefaultInstallRoot, "-SyncNodeOnly" };
                 if (!string.IsNullOrWhiteSpace(v2Root))
@@ -1237,12 +1757,20 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 }
 
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
-                RefreshDashboard(reloadPolicy: false);
-                AppendLog($"========== 节点同步完成 (exit={code}) ==========");
+                await RefreshDashboardAsync(reloadPolicy: false);
+                string elapsed = FormatElapsedClock(_busyStopwatch?.Elapsed ?? TimeSpan.Zero);
+                CompleteBusyTask(code == 0 ? StatusTone.Success : StatusTone.Warning,
+                    code == 0
+                        ? (LocalizationService.IsEnglish ? "Active node rule synchronized" : "当前节点规则同步完成")
+                        : (LocalizationService.IsEnglish ? $"Node sync finished (exit={code})" : $"节点同步结束 (exit={code})"));
+                AppendLog($"========== 节点同步完成 (exit={code}, 耗时 {elapsed}) ==========");
+                await DismissBusyProgressAsync(afterModal: false);
             }
             catch (Exception ex)
             {
+                CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Node sync error" : "节点同步发生异常");
                 AppendLog("[异常] " + ex.Message);
+                await DismissBusyProgressAsync(afterModal: false);
             }
             finally
             {
@@ -1258,14 +1786,14 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
             ExpandConsole();
             string busyMsg = LocalizationService.IsEnglish
                 ? "Scanning v2rayN profiles and refreshing candidate node whitelist..."
-                : "正在扫描 v2rayN 全部节点并刷新候选白名单...";
-            SetBusy(true, busyMsg);
+                : "正在扫描 v2rayN 节点库并刷新候选白名单...";
+            SetBusy(true, busyMsg, BusyOperationKind.SyncCandidates);
             AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 刷新候选节点白名单 ==========");
 
             try
             {
                 string v2Root = (V2rayNPathBox.Text ?? "").Trim();
-                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, null));
+                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, AppendLog));
                 string applyScript = GetScriptPath("14-apply-policy.ps1");
                 var args = new List<string> { "-Root", DefaultInstallRoot, "-SyncCandidateNodes" };
                 if (!string.IsNullOrWhiteSpace(v2Root))
@@ -1275,12 +1803,20 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 }
 
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
-                RefreshDashboard(reloadPolicy: false);
-                AppendLog($"========== 候选节点白名单刷新完成 (exit={code}) ==========");
+                await RefreshDashboardAsync(reloadPolicy: false);
+                string elapsed = FormatElapsedClock(_busyStopwatch?.Elapsed ?? TimeSpan.Zero);
+                CompleteBusyTask(code == 0 ? StatusTone.Success : StatusTone.Warning,
+                    code == 0
+                        ? (LocalizationService.IsEnglish ? "Candidate node whitelist refreshed" : "候选节点白名单刷新完成")
+                        : (LocalizationService.IsEnglish ? $"Candidate refresh exited ({code})" : $"候选节点刷新结束 (exit={code})"));
+                AppendLog($"========== 候选节点白名单刷新完成 (exit={code}, 耗时 {elapsed}) ==========");
+                await DismissBusyProgressAsync(afterModal: false);
             }
             catch (Exception ex)
             {
+                CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Candidate refresh error" : "候选节点刷新异常");
                 AppendLog("[异常] " + ex.Message);
+                await DismissBusyProgressAsync(afterModal: false);
             }
             finally
             {
@@ -1298,11 +1834,11 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
             string busyMsg = enableAction
                 ? (LocalizationService.IsEnglish ? "Configuring Windows auto system proxy and refreshing WinINET..." : "正在自动配置 Windows 系统代理并刷新 WinINET...")
                 : (LocalizationService.IsEnglish ? "Disabling Windows system proxy and refreshing WinINET..." : "正在关闭系统代理并刷新 WinINET...");
-            SetBusy(true, busyMsg);
+            SetBusy(true, busyMsg, BusyOperationKind.ToggleSysProxy);
             try
             {
                 string v2Root = (V2rayNPathBox.Text ?? "").Trim();
-                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, null));
+                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, AppendLog));
                 string applyScript = GetScriptPath("14-apply-policy.ps1");
                 var args = new List<string> { "-Root", DefaultInstallRoot };
                 if (enableAction)
@@ -1318,8 +1854,12 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     args.Add("-V2rayNRoot");
                     args.Add(v2Root);
                 }
-                await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
-                RefreshDashboard(reloadPolicy: true);
+                int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
+                await RefreshDashboardAsync(reloadPolicy: true);
+                CompleteBusyTask(code == 0 ? StatusTone.Success : StatusTone.Warning,
+                    enableAction
+                        ? (LocalizationService.IsEnglish ? "Auto system proxy enabled" : "已开启 Windows 自动系统代理")
+                        : (LocalizationService.IsEnglish ? "System proxy disabled" : "已关闭 Windows 系统代理"));
 
                 bool v2rayRunning = Process.GetProcessesByName("v2rayN").Length > 0;
                 if (v2rayRunning)
@@ -1331,11 +1871,18 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     string warnMsg = LocalizationService.T("V2rayNNoticeMsg", targetSettingName);
                     AppendLog("[i] " + warnMsg.Replace("\n\n", " "));
                     await ShowNativeAlertAsync(warnTitle, warnMsg, okText: LocalizationService.IsEnglish ? "Got it" : "我知道了", isSuccess: false);
+                    await DismissBusyProgressAsync(afterModal: true);
+                }
+                else
+                {
+                    await DismissBusyProgressAsync(afterModal: false);
                 }
             }
             catch (Exception ex)
             {
+                CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "System proxy update failed" : "系统代理切换异常");
                 AppendLog("[异常] " + ex.Message);
+                await DismissBusyProgressAsync(afterModal: false);
             }
             finally
             {
@@ -1349,13 +1896,15 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
             if (!EnsureAdminOrPromptElevate()) return;
 
             ExpandConsole();
-            SetBusy(true, "正在运行全量内核回归体检（包含 10 秒网卡抓包防泄漏验证，约需 25 秒）...");
+            SetBusy(true, LocalizationService.IsEnglish
+                ? "Running full kernel leak-defense regression (includes 10s live capture)..."
+                : "正在运行全量内核回归体检（含 10 秒实机抓包与 Fail-Closed 演练）...", BusyOperationKind.Regression);
             AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 启动全量防泄漏回归体检 ==========");
 
             try
             {
                 string v2Root = (V2rayNPathBox.Text ?? "").Trim();
-                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, null));
+                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, AppendLog));
                 string regScript = GetScriptPath("12-regression.ps1");
                 var args = new List<string> { "-Root", DefaultInstallRoot };
                 if (!string.IsNullOrWhiteSpace(v2Root))
@@ -1376,7 +1925,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     if (!string.IsNullOrEmpty(line)) regressionOutput.Enqueue(line);
                 };
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(regScript, args, onRegressionLine);
-                RefreshDashboard(reloadPolicy: false);
+                await RefreshDashboardAsync(reloadPolicy: false);
 
                 string regOutput = string.Join("\n", regressionOutput);
                 int skipped = 0;
@@ -1387,11 +1936,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 bool en = LocalizationService.IsEnglish;
                 if (code == 0 && skipped == 0)
                 {
-                    SetFooterStatusPill(
-                        en ? "Regression complete (FAIL=0)" : "体检完成 (FAIL=0)",
-                        en ? "Every executed check passed. Non-standard STUN/TURN ports (incl. udp/443) and origin-scoped direct rules remain outside this guard."
-                           : "已执行项全部通过 (FAIL=0)；本结论不覆盖非常规 STUN/TURN 端口（含 udp/443）与 origin-scoped 直连规则，详见控制台",
-                        StatusTone.Success);
+                    CompleteBusyTask(StatusTone.Success, en ? "Regression complete (FAIL=0)" : "全链路回归体检完成 (FAIL=0)");
                     await ShowNativeAlertAsync(
                         en ? "Regression complete" : "全链路体检完成",
                         en ? "Every executed kernel leak-defense check passed (FAIL=0).\n\nThis result does not cover non-standard STUN/TURN ports (including udp/443) or origin-scoped direct rules. See the console for the full report and caveats."
@@ -1403,11 +1948,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 else if (code == 0)
                 {
                     // Deliberately NOT a success tone: no failure does not mean full coverage.
-                    SetFooterStatusPill(
-                        en ? $"Completed, {skipped} check(s) skipped" : $"体检完成，{skipped} 项未执行",
-                        en ? $"{skipped} check(s) did not run, so they are not verified. A typical cause is v2rayN not running (B1 core routing table absent)."
-                           : $"有 {skipped} 项检查未执行，因此未获验证；常见原因是 v2rayN 未运行导致 B1 核心路由表不存在。详见控制台的 [SKIP] 行",
-                        StatusTone.Warning);
+                    CompleteBusyTask(StatusTone.Warning, en ? $"Completed, {skipped} check(s) skipped" : $"体检完成，{skipped} 项未执行");
                     await ShowNativeAlertAsync(
                         en ? "Completed with skipped checks" : "体检完成（存在跳过项）",
                         en ? $"No check failed (FAIL=0), but {skipped} check(s) were skipped and were NOT verified.\n\nA skipped check is not a passed check. Open the console for the [SKIP] lines; if B1 was skipped, start v2rayN and run the regression again."
@@ -1418,10 +1959,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 }
                 else
                 {
-                    SetFooterStatusPill(
-                        en ? $"Checks failed (exit={code})" : $"体检有未通过项 ({code})",
-                        en ? $"Regression found failures (exit={code}). Check console." : $"健康体检发现未通过项 (exit={code})，请查看控制台输出",
-                        StatusTone.Danger);
+                    CompleteBusyTask(StatusTone.Danger, en ? $"Checks failed (exit={code})" : $"体检检测到未通过项 (exit={code})");
                     await ShowNativeAlertAsync(
                         en ? "Regression report" : "健康体检报告",
                         en ? $"The regression found failing checks (exit={code}).\n\nSee the console below for the failed items and their remediation hints."
@@ -1430,11 +1968,14 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                         isSuccess: false,
                         subtitle: en ? "Regression report" : "健康体检报告");
                 }
+                await DismissBusyProgressAsync(afterModal: true);
             }
             catch (Exception ex)
             {
+                CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Regression error" : "体检执行异常");
                 AppendLog("[异常] " + ex.Message);
                 await ShowNativeAlertAsync("体检执行异常", ex.Message, okText: "关闭", isSuccess: false, subtitle: "执行异常");
+                await DismissBusyProgressAsync(afterModal: true);
             }
             finally
             {
@@ -1447,37 +1988,33 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
             if (_isBusy) return;
 
             ExpandConsole();
-            SetBusy(true, "正在执行极速防泄漏与连通性检测（约需 3~5 秒）...");
-            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 启动 5 秒极速防泄漏与连通性自测 ==========");
+            SetBusy(true, LocalizationService.IsEnglish
+                ? "Running quick leak-shield & connectivity check..."
+                : "正在执行极速防泄漏与连通性检测...", BusyOperationKind.LeakCheck);
+            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 启动极速防泄漏与连通性自测 ==========");
 
             try
             {
-                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, null));
+                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, AppendLog));
                 string leakScript = GetScriptPath("verify-leak-test.ps1");
                 var args = new List<string>();
 
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(leakScript, args, AppendLog);
-                RefreshDashboard(reloadPolicy: false);
+                await RefreshDashboardAsync(reloadPolicy: false);
 
                 if (code == 0)
                 {
-                    SetFooterStatusPill(
-                        LocalizationService.IsEnglish ? "Leak check PASS" : "极速自测通过",
-                        LocalizationService.IsEnglish ? "Physical NIC outbound blocked, TUN active, domestic/overseas normal" : "极速自测通过：物理网卡海外阻断有效，代理正常",
-                        StatusTone.Success);
+                    CompleteBusyTask(StatusTone.Success, LocalizationService.IsEnglish ? "Quick leak check PASS" : "极速防泄漏与连通性自测通过");
                     await ShowNativeAlertAsync(
                         "极速自测通过",
-                        "5 秒极速健康检测全部通过：\n\n• 未检测到越权出站放行规则\n• 活跃 TUN 虚拟网卡正常在线\n• 底层物理网卡 Socket 强绑定直接出站已被内核拦截 (Fail-Closed)\n• 国内外与 AI 核心服务通道通信正常",
+                        "极速健康检测全部通过：\n\n• 未检测到越权出站放行规则\n• 活跃 TUN 虚拟网卡正常在线\n• 底层物理网卡 Socket 强绑定直接出站已被内核拦截 (Fail-Closed)\n• 国内外与 AI 核心服务通道通信正常",
                         okText: "好",
                         isSuccess: true,
                         subtitle: "极速自检通过");
                 }
                 else if (code == 3)
                 {
-                    SetFooterStatusPill(
-                        LocalizationService.IsEnglish ? "Connectivity degraded (3)" : "连通性异常 (3)",
-                        LocalizationService.IsEnglish ? "Leak checks passed, but one or more connectivity probes failed (exit=3)." : "防泄漏检查通过，但部分连通性探测失败 (exit=3)，请检查节点或网络",
-                        StatusTone.Warning);
+                    CompleteBusyTask(StatusTone.Warning, LocalizationService.IsEnglish ? "Leak check OK, connectivity degraded (3)" : "防泄漏通过，但连通性探测异常 (3)");
                     await ShowNativeAlertAsync(
                         "防泄漏通过，但连通性异常",
                         "底层防泄漏拦截已生效，但部分国内外 / AI 服务连通性探测超时或失败（exit=3）。\n\n请检查代理节点状态、v2rayN 运行状态或当前物理网络后重试。",
@@ -1487,10 +2024,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 }
                 else
                 {
-                    SetFooterStatusPill(
-                        LocalizationService.IsEnglish ? $"Check anomaly ({code})" : $"极速自测异常 ({code})",
-                        LocalizationService.IsEnglish ? $"Quick check failed (exit={code}). Check console." : $"极速自测发现异常 (exit={code})，请查看控制台",
-                        StatusTone.Danger);
+                    CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? $"Quick check anomaly ({code})" : $"极速自测发现异常 (exit={code})");
                     await ShowNativeAlertAsync(
                         "极速自测警告",
                         $"极速自测发现潜在异常或连接受阻 (exit={code})。\n\n请在下方实时控制台中查看检测细节并确认代理软件状态。",
@@ -1498,14 +2032,14 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                         isSuccess: false,
                         subtitle: "极速自测告警");
                 }
+                await DismissBusyProgressAsync(afterModal: true);
             }
             catch (Exception ex)
             {
+                CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Quick check failed" : "极速自测执行异常");
                 AppendLog($"[ERROR] 极速自测执行异常: {ex.Message}");
-                SetFooterStatusPill(
-                    LocalizationService.IsEnglish ? "Check failed" : "极速自测失败",
-                    ex.Message,
-                    StatusTone.Danger);
+                await ShowNativeAlertAsync("极速自测异常", ex.Message, okText: "关闭", isSuccess: false, subtitle: "执行异常");
+                await DismissBusyProgressAsync(afterModal: true);
             }
             finally
             {
@@ -1546,31 +2080,33 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
             if (!confirm) return;
 
             ExpandConsole();
-            SetBusy(true, "正在回滚防火墙、DNS、IPv6、计划任务与目录权限...");
+            SetBusy(true, LocalizationService.IsEnglish ? "Rolling back firewall, DNS, IPv6, tasks & ACL..." : "正在回滚防火墙、DNS、IPv6、计划任务与目录权限...", BusyOperationKind.Uninstall);
             AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 开始一键卸载恢复 (09-rollback.ps1) ==========");
 
             try
             {
-                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, null));
+                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, AppendLog));
                 string rbScript = GetScriptPath("09-rollback.ps1");
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(
                     rbScript,
                     new[] { "-Root", DefaultInstallRoot },
                     AppendLog);
 
-                RefreshDashboard(reloadPolicy: true);
+                await RefreshDashboardAsync(reloadPolicy: true);
                 if (code == 0)
                 {
+                    CompleteBusyTask(StatusTone.Success, LocalizationService.IsEnglish ? "Rollback complete" : "已完整卸载并恢复系统初始状态");
                     AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 已成功恢复系统初始状态 ==========");
                     await ShowNativeAlertAsync(
                         "卸载恢复完成",
-                        "已完整卸载 AI-Net-Guard 防护，所有 14 项防护功能已停用，系统已恢复初始网络与防火墙设置。",
+                        "已完整卸载 AI-Net-Guard 防护，所有防护功能已停用，系统已恢复初始网络与防火墙设置。",
                         okText: "完成",
                         isSuccess: true,
                         subtitle: "系统初始状态已还原");
                 }
                 else
                 {
+                    CompleteBusyTask(StatusTone.Warning, LocalizationService.IsEnglish ? $"Rollback exited ({code})" : $"回滚结束 (exit={code})");
                     await ShowNativeAlertAsync(
                         "回滚过程提示",
                         $"回滚脚本返回非零退出码 (exit={code})，请查看控制台日志了解具体执行细节。",
@@ -1578,11 +2114,14 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                         isSuccess: false,
                         subtitle: "回滚状态提示");
                 }
+                await DismissBusyProgressAsync(afterModal: true);
             }
             catch (Exception ex)
             {
+                CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Rollback error" : "卸载回滚异常");
                 AppendLog($"[ERROR] 卸载异常: {ex.Message}");
                 await ShowNativeAlertAsync("卸载回滚异常", ex.Message, okText: "关闭", isSuccess: false, subtitle: "执行异常");
+                await DismissBusyProgressAsync(afterModal: true);
             }
             finally
             {
@@ -1613,12 +2152,12 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
             if (!confirm) return;
 
             ExpandConsole();
-            SetBusy(true, "正在执行应急网络脱困与网络急救，请稍候...");
+            SetBusy(true, LocalizationService.IsEnglish ? "Running emergency network rescue..." : "正在执行应急网络脱困与网络急救...", BusyOperationKind.Rescue);
             AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 启动应急网络脱困 (Emergency Rescue) ==========");
 
             try
             {
-                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, null));
+                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, AppendLog));
 
                 string rescueBat = Path.Combine(DefaultInstallRoot, "Emergency-Rescue.bat");
                 if (!File.Exists(rescueBat))
@@ -1667,7 +2206,9 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 }
 
                 _draftPolicy?.DisableAll();
-                RefreshDashboard(reloadPolicy: true);
+                await RefreshDashboardAsync(reloadPolicy: true);
+                CompleteBusyTask(exitCode == 0 ? StatusTone.Success : StatusTone.Warning,
+                    LocalizationService.IsEnglish ? "Emergency rescue complete" : "应急网络脱困已完成");
                 AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 应急网络脱困完成 (exit={exitCode}) ==========");
 
                 await ShowNativeAlertAsync(
@@ -1676,11 +2217,14 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     okText: "我知道了",
                     isSuccess: true,
                     subtitle: "网络急救成功");
+                await DismissBusyProgressAsync(afterModal: true);
             }
             catch (Exception ex)
             {
+                CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Emergency rescue error" : "脱困执行异常");
                 AppendLog("[异常] " + ex.Message);
                 await ShowNativeAlertAsync("脱困执行异常", ex.Message, okText: "确定", isSuccess: false, subtitle: "执行异常");
+                await DismissBusyProgressAsync(afterModal: true);
             }
             finally
             {
@@ -1814,6 +2358,38 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     }
                     report.Add($"[PASS] Rendered high-DPI WPF screenshot: {pngPath} ({pxW}x{pxH})");
                 }
+
+                // 4b. Verify execution progress bar lifecycle (start -> milestone -> freeze on CompleteBusyTask -> collapse)
+                SetBusy(true, "正在运行全量内核回归体检（含 10 秒实机抓包与 Fail-Closed 演练）...", BusyOperationKind.Regression);
+                UpdateBusyProgressFromLog("--- 5. DNS capture (10 s, dynamic NIC IPs) ---");
+                if (BusyProgressPanel.Visibility != Visibility.Visible || _busyProgressPercent != 70 || BusyProgressBar.IsIndeterminate)
+                    throw new InvalidOperationException("BusyProgressPanel milestone transition failed");
+                await Task.Delay(260);
+                UpdateLayout();
+
+                if (Content is FrameworkElement busyVisual && busyVisual.ActualWidth > 100 && busyVisual.ActualHeight > 100)
+                {
+                    int bW = (int)Math.Ceiling(busyVisual.ActualWidth * 1.25);
+                    int bH = (int)Math.Ceiling(busyVisual.ActualHeight * 1.25);
+                    var bRtb = new RenderTargetBitmap(bW, bH, 120, 120, PixelFormats.Pbgra32);
+                    bRtb.Render(busyVisual);
+                    var bEnc = new PngBitmapEncoder();
+                    bEnc.Frames.Add(BitmapFrame.Create(bRtb));
+                    string busyPngPath = Path.Combine(outDir, "gui-preview-busy.png");
+                    using (var bfs = new FileStream(busyPngPath, FileMode.Create, FileAccess.Write))
+                    {
+                        bEnc.Save(bfs);
+                    }
+                }
+
+                CompleteBusyTask(StatusTone.Success, "全链路回归体检完成 (FAIL=0)");
+                if (!_busyFinished || (_busyElapsedTimer != null && _busyElapsedTimer.IsEnabled) || _busyProgressPercent != 100 || BusyProgressBar.IsIndeterminate)
+                    throw new InvalidOperationException("CompleteBusyTask failed to freeze timer and snap progress to 100%");
+                await DismissBusyProgressAsync(afterModal: true);
+                SetBusy(false);
+                if (BusyProgressPanel.Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("SetBusy(false) failed to collapse BusyProgressPanel");
+                report.Add("[PASS] Execution progress strip lifecycle verified (milestone -> freeze on complete -> smooth dismiss -> collapse)");
 
                 // 5. Test embedded payload extraction into isolated sandbox folder
                 string sandboxExtractDir = Path.Combine(outDir, "extracted-payload");

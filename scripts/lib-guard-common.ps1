@@ -1,9 +1,9 @@
-# AI-Net-Guard v5.9.10 - shared security helpers (write lock, recursive ACL audit, Fail-Closed policy loader, strict CN CIDR validation).
+# AI-Net-Guard v5.10.0 - shared security helpers (write lock, recursive ACL audit, Fail-Closed policy loader, strict CN CIDR validation).
 # Pure ASCII script. Dot-sourced by 02-killswitch.ps1, 07-mode.ps1, 09-rollback.ps1, 10-sync-node-rule.ps1, 12-regression.ps1, 13-harden-acl.ps1, 14-apply-policy.ps1.
 
 function Enter-GuardWriteLock {
     param(
-        [int]$TimeoutMs = 30000,
+        [int]$TimeoutMs = 120000,
         [string]$LockName = 'Global\AI-Net-Guard-PolicyEngine'
     )
 
@@ -1250,4 +1250,317 @@ function Get-GuardV2rayNProxyOverride {
         return ('<local>;' + $exceptions)
     }
     return $exceptions
+}
+
+function ConvertTo-GuardNormalizedAddrSet {
+    param([object]$Values)
+
+    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($null -eq $Values) {
+        [void]$set.Add('*')
+        return [string[]]@('*')
+    }
+    $items = New-Object System.Collections.Generic.List[string]
+    foreach ($v in @($Values)) {
+        if ($null -eq $v) { continue }
+        $s = [string]$v
+        if (-not $s) { continue }
+        foreach ($tok in ($s -split ',')) {
+            $t = $tok.Trim()
+            if ($t) { [void]$items.Add($t) }
+        }
+    }
+    if ($items.Count -eq 0) {
+        return [string[]]@('*')
+    }
+
+    foreach ($t in $items) {
+        if ($t -eq '*' -or $t -ieq 'Any') {
+            return [string[]]@('*')
+        }
+        if ($t -ieq 'LocalSubnet') {
+            [void]$set.Add('localsubnet')
+            continue
+        }
+        # Single IPv4 represented as a.b.c.d-a.b.c.d
+        if ($t -match '^(\d{1,3}(?:\.\d{1,3}){3})-(\d{1,3}(?:\.\d{1,3}){3})$') {
+            if ($Matches[1] -eq $Matches[2]) {
+                [void]$set.Add($Matches[1])
+            }
+            else {
+                [void]$set.Add($Matches[1] + '-' + $Matches[2])
+            }
+            continue
+        }
+        # IPv4 with dotted mask or /prefix
+        if ($t -match '^(\d{1,3}(?:\.\d{1,3}){3})/(.+)$') {
+            $ipPart = $Matches[1]
+            $maskPart = $Matches[2].Trim()
+            $plen = -1
+            if ($maskPart -match '^\d{1,2}$') {
+                $plen = [int]$maskPart
+            }
+            elseif ($maskPart -match '^\d{1,3}(?:\.\d{1,3}){3}$') {
+                try {
+                    $mb = ([System.Net.IPAddress]::Parse($maskPart)).GetAddressBytes()
+                    $bits = 0
+                    foreach ($bx in $mb) {
+                        for ($bi = 7; $bi -ge 0; $bi--) {
+                            if ((([int]$bx -shr $bi) -band 1) -eq 1) { $bits++ }
+                        }
+                    }
+                    $plen = $bits
+                }
+                catch { $plen = -1 }
+            }
+            if ($plen -eq 32) {
+                [void]$set.Add($ipPart)
+                continue
+            }
+            elseif ($plen -ge 0 -and $plen -lt 32) {
+                try {
+                    $ib = ([System.Net.IPAddress]::Parse($ipPart)).GetAddressBytes()
+                    [uint32]$ipU = (([uint32]$ib[0] -shl 24) -bor ([uint32]$ib[1] -shl 16) -bor ([uint32]$ib[2] -shl 8) -bor [uint32]$ib[3])
+                    [uint32]$mU = if ($plen -eq 0) { [uint32]0 } else { [uint32]::MaxValue -shl (32 - $plen) }
+                    [uint32]$nU = $ipU -band $mU
+                    $netStr = (([string](($nU -shr 24) -band 255)) + '.' + ([string](($nU -shr 16) -band 255)) + '.' + ([string](($nU -shr 8) -band 255)) + '.' + ([string]($nU -band 255)))
+                    [void]$set.Add($netStr + '/' + $plen)
+                    continue
+                }
+                catch { }
+            }
+        }
+        # Plain IPv4
+        if ($t -match '^\d{1,3}(?:\.\d{1,3}){3}$') {
+            [void]$set.Add($t)
+            continue
+        }
+        # IPv6 range a-a or CIDR or single
+        if ($t -like '*:*') {
+            if ($t -match '^([^/\-]+)-([^/\-]+)$' -and $Matches[1] -eq $Matches[2]) {
+                try {
+                    $v6 = ([System.Net.IPAddress]::Parse($Matches[1])).IPAddressToString.ToLowerInvariant()
+                    [void]$set.Add($v6)
+                    continue
+                }
+                catch { }
+            }
+            elseif ($t -match '^([^/]+)/(\d{1,3})$') {
+                $v6Ip = $Matches[1]
+                $v6Len = [int]$Matches[2]
+                try {
+                    $v6Norm = ([System.Net.IPAddress]::Parse($v6Ip)).IPAddressToString.ToLowerInvariant()
+                    if ($v6Len -eq 128) { [void]$set.Add($v6Norm) }
+                    else { [void]$set.Add($v6Norm + '/' + $v6Len) }
+                    continue
+                }
+                catch { }
+            }
+            else {
+                try {
+                    $v6Norm = ([System.Net.IPAddress]::Parse($t.Trim('[', ']'))).IPAddressToString.ToLowerInvariant()
+                    [void]$set.Add($v6Norm)
+                    continue
+                }
+                catch { }
+            }
+        }
+        [void]$set.Add($t.ToLowerInvariant())
+    }
+
+    $arr = New-Object string[] $set.Count
+    $set.CopyTo($arr)
+    [Array]::Sort($arr, [System.StringComparer]::OrdinalIgnoreCase)
+    return $arr
+}
+
+function ConvertTo-GuardNormalizedPortSet {
+    param([object]$Values)
+
+    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($null -eq $Values) {
+        return [string[]]@('*')
+    }
+    foreach ($v in @($Values)) {
+        if ($null -eq $v) { continue }
+        $s = [string]$v
+        if (-not $s) { continue }
+        foreach ($tok in ($s -split ',')) {
+            $t = $tok.Trim().Replace(':', '-')
+            if (-not $t) { continue }
+            if ($t -eq '*' -or $t -ieq 'Any') { return [string[]]@('*') }
+            if ($t -match '^(\d+)-(\d+)$' -and $Matches[1] -eq $Matches[2]) {
+                $t = $Matches[1]
+            }
+            [void]$set.Add($t)
+        }
+    }
+    if ($set.Count -eq 0) {
+        return [string[]]@('*')
+    }
+    $arr = New-Object string[] $set.Count
+    $set.CopyTo($arr)
+    [Array]::Sort($arr, [System.StringComparer]::OrdinalIgnoreCase)
+    return $arr
+}
+
+function New-GuardFwReadCache {
+    param([string]$Prefix = 'AI-Guard-')
+
+    $comMap = @{}
+    $fwObj = $null
+    try {
+        $fwObj = New-Object -ComObject HNetCfg.FwPolicy2
+        foreach ($r in @($fwObj.Rules)) {
+            if (-not $r) { continue }
+            $rn = [string]$r.Name
+            if (-not $rn) { continue }
+            if ($Prefix -and (-not $rn.StartsWith($Prefix, [System.StringComparison]::OrdinalIgnoreCase))) { continue }
+            if (-not $comMap.ContainsKey($rn)) {
+                $comMap[$rn] = $r
+            }
+        }
+    }
+    catch {
+        $fwObj = $null
+    }
+
+    return [pscustomobject]@{
+        Prefix     = $Prefix
+        FwPolicy   = $fwObj
+        ComRules   = $comMap
+        ComReady   = ($null -ne $fwObj)
+        CimLoaded  = $false
+        CimByName  = @{}
+        CimByDisp  = @{}
+    }
+}
+
+function Get-GuardFwComRule {
+    param(
+        [Parameter(Mandatory = $true)]$Cache,
+        [Parameter(Mandatory = $true)][string]$DisplayName
+    )
+
+    if (-not $Cache -or -not $Cache.ComReady) { return $null }
+    if ($Cache.ComRules.ContainsKey($DisplayName)) {
+        return $Cache.ComRules[$DisplayName]
+    }
+    return $null
+}
+
+function Get-GuardFwCimRuleCached {
+    param(
+        [Parameter(Mandatory = $true)]$Cache,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+
+    if (-not $Cache.CimLoaded) {
+        $Cache.CimByName = @{}
+        $Cache.CimByDisp = @{}
+        try {
+            $pattern = if ($Cache.Prefix) { $Cache.Prefix + '*' } else { '*' }
+            foreach ($cr in @(Get-NetFirewallRule -DisplayName $pattern -ErrorAction SilentlyContinue)) {
+                if (-not $cr) { continue }
+                if ($cr.Name -and -not $Cache.CimByName.ContainsKey($cr.Name)) { $Cache.CimByName[$cr.Name] = $cr }
+                if ($cr.DisplayName -and -not $Cache.CimByDisp.ContainsKey($cr.DisplayName)) { $Cache.CimByDisp[$cr.DisplayName] = $cr }
+            }
+        }
+        catch { }
+        $Cache.CimLoaded = $true
+    }
+    if ($Cache.CimByName.ContainsKey($Name)) { return $Cache.CimByName[$Name] }
+    if ($Cache.CimByDisp.ContainsKey($Name)) { return $Cache.CimByDisp[$Name] }
+    return $null
+}
+
+function Update-GuardFwCacheEntry {
+    param(
+        [Parameter(Mandatory = $true)]$Cache,
+        [Parameter(Mandatory = $true)][string]$DisplayName,
+        [switch]$Removed
+    )
+
+    if (-not $Cache) { return }
+    if ($Removed) {
+        if ($Cache.ComRules.ContainsKey($DisplayName)) { $Cache.ComRules.Remove($DisplayName) }
+        if ($Cache.CimByName.ContainsKey($DisplayName)) { $Cache.CimByName.Remove($DisplayName) }
+        if ($Cache.CimByDisp.ContainsKey($DisplayName)) { $Cache.CimByDisp.Remove($DisplayName) }
+        return
+    }
+    if ($Cache.ComReady -and $Cache.FwPolicy) {
+        try {
+            $fresh = $Cache.FwPolicy.Rules.Item($DisplayName)
+            if ($fresh) { $Cache.ComRules[$DisplayName] = $fresh }
+        }
+        catch { }
+    }
+}
+
+function Test-GuardFwComRuleMatch {
+    param(
+        $ComRule,
+        [bool]$Enabled = $true,
+        [int]$Action = 1,
+        [int]$Direction = 2,
+        [int]$Protocol = 256,
+        [AllowNull()][string]$Program = $null,
+        [AllowNull()][object]$RemoteAddress = $null,
+        [AllowNull()][object]$LocalAddress = $null,
+        [AllowNull()][object]$RemotePort = $null,
+        [AllowNull()][string[]]$InterfaceAlias = $null
+    )
+
+    if (-not $ComRule) { return $false }
+    try {
+        if ([bool]$ComRule.Enabled -ne $Enabled) { return $false }
+        if ([int]$ComRule.Action -ne $Action) { return $false }
+        if ([int]$ComRule.Direction -ne $Direction) { return $false }
+        if ([int]$ComRule.Protocol -ne $Protocol) { return $false }
+        if (([int]$ComRule.Profiles -band 7) -ne 7) { return $false }
+
+        if ($null -ne $Program) {
+            $curProg = if ($ComRule.ApplicationName) { [string]$ComRule.ApplicationName } else { '' }
+            $wantProg = [string]$Program
+            if (-not [string]::Equals($curProg.Trim(), $wantProg.Trim(), [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $false
+            }
+        }
+
+        if ($null -ne $RemoteAddress) {
+            $curRa = @(ConvertTo-GuardNormalizedAddrSet -Values $ComRule.RemoteAddresses)
+            $wantRa = @(ConvertTo-GuardNormalizedAddrSet -Values $RemoteAddress)
+            if (($curRa -join ',') -ne ($wantRa -join ',')) { return $false }
+        }
+
+        if ($null -ne $LocalAddress) {
+            $curLa = @(ConvertTo-GuardNormalizedAddrSet -Values $ComRule.LocalAddresses)
+            $wantLa = @(ConvertTo-GuardNormalizedAddrSet -Values $LocalAddress)
+            if (($curLa -join ',') -ne ($wantLa -join ',')) { return $false }
+        }
+
+        if ($null -ne $RemotePort) {
+            $curRp = @(ConvertTo-GuardNormalizedPortSet -Values $ComRule.RemotePorts)
+            $wantRp = @(ConvertTo-GuardNormalizedPortSet -Values $RemotePort)
+            if (($curRp -join ',') -ne ($wantRp -join ',')) { return $false }
+        }
+
+        if ($null -ne $InterfaceAlias) {
+            $wantIf = @($InterfaceAlias | Where-Object { $_ -and ($_ -ine 'Any') } | Sort-Object -Unique)
+            $curIfRaw = @()
+            try { if ($null -ne $ComRule.Interfaces) { $curIfRaw = @($ComRule.Interfaces) } } catch { }
+            $curIf = @($curIfRaw | Where-Object { $_ -and ([string]$_ -ine 'Any') } | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+            if ($wantIf.Count -ne $curIf.Count) { return $false }
+            for ($i = 0; $i -lt $wantIf.Count; $i++) {
+                if (-not [string]::Equals($wantIf[$i], $curIf[$i], [System.StringComparison]::OrdinalIgnoreCase)) {
+                    return $false
+                }
+            }
+        }
+
+        return $true
+    }
+    catch {
+        return $false
+    }
 }
