@@ -959,3 +959,17 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
    - `12-regression.ps1` 修复空节点 IP / 空前缀策略假通过、改为遍历全部活跃物理网卡执行直连/STUN 探针，并对 DNS `pktmon` 跳过/缺文件明确计入 `SKIP`/`FAIL`。
    - `verify-leak-test.ps1` 新增连通性失败退出码 `3`，GUI 区分显示防泄漏通过但连通性异常提示。
 4. **双引擎门禁扩展（`tests/test-stun-ports.ps1`）**：新增第 28 节回归测试覆盖全部 `v5.9.10` 修复点。
+
+---
+
+### 16.27 默认自动设置系统代理与 Xray 链式家宽出站同步
+
+针对新增链式家宽节点（例如 `myvps` 入口 + HTTP 落地家宽，依赖系统代理承载浏览器 HTTP/HTTPS `CONNECT` 流量）场景：
+
+1. **默认系统代理策略切换为「自动设置系统代理」（`scripts/lib-guard-common.ps1`、`scripts/14-apply-policy.ps1`、`gui/MainWindow.xaml`、`gui/MainWindow.xaml.cs`、`gui/Services/LocalizationService.cs`、`scripts/03-verify.ps1`、`scripts/07-mode.ps1`）**：
+   - 新增 `Get-GuardV2rayNLocalProxyPort` 与 `Get-GuardV2rayNProxyOverride`，优先从 `binConfigs\config.json`（活跃 `http`/`mixed` 入站，v2rayN v7 默认为 `10808`）与 `guiConfigs\guiNConfig.json` 读取真实本地端口和例外列表，彻底移除此前硬编码的失效端口 `127.0.0.1:10809`。
+   - `14-apply-policy.ps1` 策略部署默认将 v2rayN `SystemProxyItem.SysProxyType` 设为 `1`（自动配置系统代理）；当代理核心正在运行或本地端口已监听时，同步将 Windows WinINET 置为 `ProxyEnable = 1` + 动态 `127.0.0.1:<port>` + 局域网绕过 `ProxyOverride`；若核心未运行则保留 `ProxyEnable = 0` 防止死代理。
+   - GUI 系统代理横幅同步调整为「自动开启系统代理」为绿色默认推荐状态、「已关闭」为暖黄提示，仍保留一键切换按钮与 `AutoHealStaleProxy` 崩溃死代理自愈。
+2. **Xray 链式代理与多节点出站统一解析（`scripts/lib-guard-common.ps1`、`scripts/02-killswitch.ps1`、`scripts/07-mode.ps1`、`scripts/10-sync-node-rule.ps1`、`scripts/03-verify.ps1`、`scripts/12-regression.ps1`）**：
+   - 统一收口至共享函数 `Get-GuardProxyConfigEndpoints`：同时解析 Xray 与 sing-box 全量代理出站，并识别 `streamSettings.sockopt.dialerProxy` / `proxySettings.tag` / sing-box `detour` 链式关系，仅对真正在物理网卡直连拨号的入口节点（及无链式依赖的多节点策略组）放行防火墙与 `/32` 路由，避免仅取首个出站导致遗漏入口 VPS 或多余暴露落地代理 IP。
+3. **新增行为级单测门禁（`tests/test-system-proxy-and-chain.ps1`、`gui/build.ps1`）**：验证 v2rayN v7/v6 端口探测、`ProxyOverride` 组装、Xray/sing-box 链式与多入口出站过滤、环回地址剔除及源码零硬编码 `10809` 约束。

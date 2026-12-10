@@ -766,104 +766,7 @@ function Resolve-DomainIpsSafe {
 }
 
 function Parse-ProxyConfigFast($Cfg) {
-    if (-not $Cfg -or -not $Cfg.outbounds) { return $null }
-
-    # 1. Xray config format (outbounds[].protocol)
-    $xNode = $Cfg.outbounds | Where-Object { $_.protocol -in @('vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'wireguard', 'socks', 'http') } | Select-Object -First 1
-    if ($xNode) {
-        $addr = [string]$xNode.settings.address
-        $pt = [string]$xNode.settings.port
-        if (-not $addr -and $xNode.settings.vnext) {
-            $addr = [string]$xNode.settings.vnext[0].address
-            $pt = [string]$xNode.settings.vnext[0].port
-        }
-        if (-not $addr -and $xNode.settings.servers) {
-            $addr = [string]$xNode.settings.servers[0].address
-            $pt = [string]$xNode.settings.servers[0].port
-        }
-        if (-not $addr -and $xNode.settings.peers) {
-            $ep = [string]$xNode.settings.peers[0].endpoint
-            if ($ep -match '^(.+):(\d+)$') { $addr = $matches[1].Trim('[', ']'); $pt = $matches[2] }
-        }
-        if (-not $addr -or -not $pt) { return $null }
-
-        $net = [string]$xNode.streamSettings.network
-        $proto = [string]$xNode.protocol
-        $alpn = @()
-        try { if ($xNode.streamSettings.tlsSettings.alpn) { $alpn += @($xNode.streamSettings.tlsSettings.alpn) } } catch { }
-        try { if ($xNode.streamSettings.realitySettings.alpn) { $alpn += @($xNode.streamSettings.realitySettings.alpn) } } catch { }
-        $isUdp = ($net -match '(?i)quic|kcp|hysteria|wireguard' -or $proto -match '(?i)hysteria|wireguard' -or ($alpn -contains 'h3'))
-        $uPorts = if ($isUdp) { if ($net -match '(?i)kcp') { @('1-65535') } else { @($pt) } } else { @() }
-        return [pscustomobject]@{
-            CoreType = 'xray'
-            Protocol = $proto
-            Network  = $net
-            Address  = $addr
-            TcpPorts = @($pt)
-            Udp      = $isUdp
-            UdpPorts = $uPorts
-        }
-    }
-
-    # 2. sing-box config format (outbounds[].type, e.g. Hysteria2 / TUIC / WireGuard / VLESS / AnyTLS)
-    $sList = @($Cfg.outbounds | Where-Object { $_.type -in @('hysteria2', 'hysteria', 'tuic', 'vless', 'vmess', 'trojan', 'shadowsocks', 'wireguard', 'anytls', 'socks', 'http') })
-    if ($sList.Count -gt 0) {
-        $sNode = $sList[0]
-        $addrs = @()
-        $ports = @()
-        $tPorts = @()
-        $isUdp = $false
-        foreach ($item in $sList) {
-            $ia = [string]$item.server
-            $ipList = @()
-            if ($item.server_port) { $ipList += ([string]$item.server_port) }
-            if ($item.server_ports) {
-                foreach ($sp in @($item.server_ports)) {
-                    # sing-box uses "20000:30000" for Hysteria2 port-hopping ranges; Windows Firewall uses "20000-30000"
-                    $norm = ([string]$sp).Replace(':', '-').Trim()
-                    if ($norm) { $ipList += $norm }
-                }
-            }
-            if (-not $ia -and $item.peers) {
-                $ia = [string]$item.peers[0].server
-                if ($item.peers[0].server_port) { $ipList += ([string]$item.peers[0].server_port) }
-            }
-            if ($ia) { $addrs += $ia }
-            $ipList = @($ipList | Where-Object { $_ } | Select-Object -Unique)
-            if ($ipList.Count -gt 0) {
-                $ports += $ipList
-                $pType = [string]$item.type
-                $pNet = if ($item.transport -and $item.transport.type) { [string]$item.transport.type } else { $pType }
-                $pAlpn = @()
-                try { if ($item.tls -and $item.tls.alpn) { $pAlpn += @($item.tls.alpn) } } catch { }
-                if (($pType -in @('hysteria2', 'hysteria', 'tuic', 'wireguard')) -or ($pNet -match '(?i)quic') -or ($pAlpn -contains 'h3')) {
-                    $isUdp = $true
-                }
-                if ($pType -in @('hysteria2', 'hysteria', 'tuic', 'wireguard')) { $tPorts += $ipList[0] }
-                else { $tPorts += $ipList }
-            }
-        }
-        $addrs = @($addrs | Where-Object { $_ } | Select-Object -Unique)
-        $ports = @($ports | Where-Object { $_ } | Select-Object -Unique)
-        $tPorts = @($tPorts | Where-Object { $_ } | Select-Object -Unique)
-        if ($addrs.Count -eq 0 -or $ports.Count -eq 0) { return $null }
-
-        $proto = [string]$sNode.type
-        $net = if ($sNode.transport -and $sNode.transport.type) { [string]$sNode.transport.type } else { $proto }
-        $uPorts = if ($isUdp) { $ports } else { @() }
-        return [pscustomobject]@{
-            CoreType  = 'sing-box'
-            Protocol  = $proto
-            Network   = $net
-            Address   = $addrs[0]
-            Addresses = $addrs
-            TcpPorts  = $tPorts
-            Udp       = $isUdp
-            UdpPorts  = $uPorts
-        }
-    }
-
-    return $null
+    return (Get-GuardProxyConfigEndpoints -Cfg $Cfg)
 }
 
 function Test-NodeMetaFastHit([string]$StampPrefix) {
@@ -2409,8 +2312,11 @@ function Show-Status {
             Write-Host ('  WARNING: HKCU system proxy is ON (' + $ie.ProxyServer + ') while proxy core is stopped! Run .\07-mode.ps1 to auto-clear dead proxy.') -ForegroundColor Red
         }
         else {
-            Write-Host ('  NOTE: HKCU system proxy is ON (' + $ie.ProxyServer + '). Turn off system proxy in v2rayN if you want TUN toggle alone to control all proxy access.') -ForegroundColor Yellow
+            Write-Host ('  system proxy      : ON (' + $ie.ProxyServer + ', default auto-system-proxy mode)') -ForegroundColor Green
         }
+    }
+    elseif ($coreProcs.Count -gt 0) {
+        Write-Host '  system proxy      : OFF (ProxyEnable=0; enable auto system proxy if using chained/residential nodes)' -ForegroundColor Yellow
     }
 }
 

@@ -16,8 +16,9 @@
         setting without overwriting baseline.json, restoring individual disabled
         features cleanly from the original baseline.
 
-    Also provides -ClearSystemProxy to turn off HKCU/HKU WinINET system proxy
-    and notify WinINET immediately so TUN toggle alone controls proxy routing.
+    Also provides -SetSystemProxy / -ClearSystemProxy to toggle HKCU/HKU WinINET
+    system proxy and sync v2rayN guiNConfig.json (default apply mode enables auto
+    system proxy for chained/residential IP nodes using v2rayN's active local port).
 
 .NOTES
     Windows 10/11, PowerShell 5.1 or 7.x. Must run elevated. Pure ASCII script.
@@ -95,27 +96,26 @@ function Invoke-GuardChild {
     }
 }
 
-# ------------------------------------------------------------------ SetSystemProxy action
-if ($SetSystemProxy) {
-    Write-Step 'configuring Windows WinINET system proxy to 127.0.0.1:10809 (standard Xray mode)'
-    $configured = 0
+function Resolve-GuardV2rayNRootPath {
+    param([string]$Current = '')
+    if ($Current -and (Test-Path -LiteralPath (Join-Path $Current 'guiConfigs\guiNConfig.json'))) { return $Current }
+    if ($env:V2RAYN_ROOT -and (Test-Path -LiteralPath (Join-Path $env:V2RAYN_ROOT 'guiConfigs\guiNConfig.json'))) { return $env:V2RAYN_ROOT }
+    foreach ($cand in @('D:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'D:\v2rayN-windows-64-desktop', 'C:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'D:\v2rayN-windows-64', 'C:\v2rayN-windows-64', 'D:\v2rayN', 'C:\v2rayN', (Join-Path $env:LOCALAPPDATA 'v2rayN'), 'C:\Program Files\v2rayN')) {
+        if ($cand -and (Test-Path -LiteralPath (Join-Path $cand 'guiConfigs\guiNConfig.json'))) { return $cand }
+    }
     try {
-        $hkcuKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-        if (Test-Path -LiteralPath $hkcuKey) {
-            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyEnable' -Value 1 -Type DWord
-            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyServer' -Value '127.0.0.1:10809' -Type String
-            $configured++
+        $vp = [System.Diagnostics.Process]::GetProcessesByName('v2rayN')
+        if ($vp.Length -gt 0 -and $vp[0].MainModule.FileName) {
+            $vd = Split-Path -Parent $vp[0].MainModule.FileName
+            if ($vd -and (Test-Path -LiteralPath (Join-Path $vd 'guiConfigs\guiNConfig.json'))) { return $vd }
         }
-        foreach ($hive in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
-            if ($hive.PSChildName -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$') { continue }
-            $ik = 'Registry::HKEY_USERS\' + $hive.PSChildName + '\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-            if (Test-Path -LiteralPath $ik) {
-                Set-ItemProperty -LiteralPath $ik -Name 'ProxyEnable' -Value 1 -Type DWord -ErrorAction SilentlyContinue
-                Set-ItemProperty -LiteralPath $ik -Name 'ProxyServer' -Value '127.0.0.1:10809' -Type String -ErrorAction SilentlyContinue
-                $configured++
-            }
-        }
-        $winInetDef = @'
+    }
+    catch { }
+    return $Current
+}
+
+function Invoke-GuardWinInetNotify {
+    $winInetDef = @'
 using System;
 using System.Runtime.InteropServices;
 public static class AiGuardWinInet {
@@ -127,45 +127,78 @@ public static class AiGuardWinInet {
     }
 }
 '@
-        if (-not ('AiGuardWinInet' -as [type])) {
-            Add-Type -TypeDefinition $winInetDef -ErrorAction SilentlyContinue | Out-Null
-        }
+    if (-not ('AiGuardWinInet' -as [type])) {
+        Add-Type -TypeDefinition $winInetDef -ErrorAction SilentlyContinue | Out-Null
+    }
+    if ('AiGuardWinInet' -as [type]) {
         [AiGuardWinInet]::NotifyProxyChanged()
-        if (-not $V2rayNRoot) {
-            foreach ($cand in @('D:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'D:\v2rayN-windows-64-desktop', 'C:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'D:\v2rayN-windows-64', 'C:\v2rayN-windows-64', 'D:\v2rayN', 'C:\v2rayN', (Join-Path $env:LOCALAPPDATA 'v2rayN'), 'C:\Program Files\v2rayN')) {
-                if ($cand -and (Test-Path -LiteralPath (Join-Path $cand 'guiConfigs\guiNConfig.json'))) { $V2rayNRoot = $cand; break }
-            }
-        }
-        if ($V2rayNRoot -and (Test-Path -LiteralPath (Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json'))) {
-            try {
-                $guiCfgFile = Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json'
-                $guiCfg = Get-Content -LiteralPath $guiCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($guiCfg.SystemProxyItem) {
-                    $guiCfg.SystemProxyItem.SysProxyType = 1
-                    $guiCfg | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $guiCfgFile -Encoding UTF8
-                    Write-Ok ('updated v2rayN config: SystemProxyItem.SysProxyType = 1 (Auto Config)')
-                }
-            } catch { }
-        }
     }
-    catch {
-        Write-Warn ('WinINET update notice: ' + $_.Exception.Message)
-    }
-    Write-Ok ('system proxy set to 127.0.0.1:10809 (updated hives=' + $configured + ')')
-    exit 0
 }
 
-# ------------------------------------------------------------------ ClearSystemProxy fast action
-if ($ClearSystemProxy) {
-    Write-Step 'turning off Windows WinINET system proxy (pure TUN single-switch mode)'
-    $cleared = 0
+function Test-GuardLocalProxyReady {
+    param([int]$Port = 10808)
+    foreach ($pn in @('xray', 'sing-box', 'mihomo', 'mihomo-windows-amd64-v1', 'v2rayN')) {
+        if ([System.Diagnostics.Process]::GetProcessesByName($pn).Length -gt 0) { return $true }
+    }
+    $client = New-Object System.Net.Sockets.TcpClient
     try {
+        $iar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne(150)) { return $false }
+        $client.EndConnect($iar)
+        return $true
+    }
+    catch { return $false }
+    finally { try { $client.Close() } catch { } }
+}
+
+function Set-GuardSystemProxyState {
+    param(
+        [Parameter(Mandatory = $true)][bool]$Enable,
+        [string]$V2Root = '',
+        [switch]$OnlyEnableWinInetIfCoreReady
+    )
+
+    $resolvedV2 = Resolve-GuardV2rayNRootPath -Current $V2Root
+    $proxyPort = Get-GuardV2rayNLocalProxyPort -V2rayNRoot $resolvedV2
+    $proxyServer = '127.0.0.1:' + $proxyPort
+    $proxyOverride = Get-GuardV2rayNProxyOverride -V2rayNRoot $resolvedV2
+    $updatedHives = 0
+    $winInetApplied = $false
+    $v2Updated = $false
+
+    $shouldEnableWinInet = $Enable
+    if ($Enable -and $OnlyEnableWinInetIfCoreReady -and -not (Test-GuardLocalProxyReady -Port $proxyPort)) {
+        $shouldEnableWinInet = $false
+    }
+
+    if ($shouldEnableWinInet) {
+        $hkcuKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+        if (Test-Path -LiteralPath $hkcuKey) {
+            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyEnable' -Value 1 -Type DWord
+            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyServer' -Value $proxyServer -Type String
+            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyOverride' -Value $proxyOverride -Type String
+            $updatedHives++
+        }
+        foreach ($hive in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
+            if ($hive.PSChildName -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$') { continue }
+            $ik = 'Registry::HKEY_USERS\' + $hive.PSChildName + '\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+            if (Test-Path -LiteralPath $ik) {
+                Set-ItemProperty -LiteralPath $ik -Name 'ProxyEnable' -Value 1 -Type DWord -ErrorAction SilentlyContinue
+                Set-ItemProperty -LiteralPath $ik -Name 'ProxyServer' -Value $proxyServer -Type String -ErrorAction SilentlyContinue
+                Set-ItemProperty -LiteralPath $ik -Name 'ProxyOverride' -Value $proxyOverride -Type String -ErrorAction SilentlyContinue
+                $updatedHives++
+            }
+        }
+        Invoke-GuardWinInetNotify
+        $winInetApplied = $true
+    }
+    elseif (-not $Enable) {
         $hkcuKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
         if (Test-Path -LiteralPath $hkcuKey) {
             $cur = Get-ItemProperty -LiteralPath $hkcuKey -ErrorAction SilentlyContinue
             if ($cur -and $cur.ProxyEnable -ne 0) {
                 Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyEnable' -Value 0 -Type DWord
-                $cleared++
+                $updatedHives++
             }
         }
         foreach ($hive in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
@@ -174,47 +207,72 @@ if ($ClearSystemProxy) {
             $ie = Get-ItemProperty -LiteralPath $ik -ErrorAction SilentlyContinue
             if ($ie -and $ie.ProxyEnable -ne 0) {
                 Set-ItemProperty -LiteralPath $ik -Name 'ProxyEnable' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-                $cleared++
+                $updatedHives++
             }
         }
-        $winInetDef = @'
-using System;
-using System.Runtime.InteropServices;
-public static class AiGuardWinInet {
-    [DllImport("wininet.dll", SetLastError = true)]
-    public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
-    public static void NotifyProxyChanged() {
-        InternetSetOption(IntPtr.Zero, 39, IntPtr.Zero, 0); // INTERNET_OPTION_SETTINGS_CHANGED
-        InternetSetOption(IntPtr.Zero, 37, IntPtr.Zero, 0); // INTERNET_OPTION_REFRESH
+        Invoke-GuardWinInetNotify
+        $winInetApplied = $true
+    }
+
+    $targetSysProxyType = if ($Enable) { 1 } else { 0 }
+    if ($resolvedV2 -and (Test-Path -LiteralPath (Join-Path $resolvedV2 'guiConfigs\guiNConfig.json'))) {
+        try {
+            $guiCfgFile = Join-Path $resolvedV2 'guiConfigs\guiNConfig.json'
+            $guiCfg = Get-Content -LiteralPath $guiCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($guiCfg.SystemProxyItem -and $guiCfg.SystemProxyItem.SysProxyType -ne $targetSysProxyType) {
+                $guiCfg.SystemProxyItem.SysProxyType = $targetSysProxyType
+                $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+                [System.IO.File]::WriteAllText($guiCfgFile, ($guiCfg | ConvertTo-Json -Depth 10) + [Environment]::NewLine, $utf8NoBom)
+                $v2Updated = $true
+            }
+        }
+        catch { }
+    }
+
+    return [pscustomobject]@{
+        ProxyServer    = $proxyServer
+        ProxyPort      = $proxyPort
+        UpdatedHives   = $updatedHives
+        WinInetApplied = $winInetApplied
+        V2rayNUpdated  = $v2Updated
+        SysProxyType   = $targetSysProxyType
     }
 }
-'@
-        if (-not ('AiGuardWinInet' -as [type])) {
-            Add-Type -TypeDefinition $winInetDef -ErrorAction SilentlyContinue | Out-Null
+
+# ------------------------------------------------------------------ SetSystemProxy action
+if ($SetSystemProxy) {
+    Write-Step 'configuring Windows WinINET system proxy (auto system proxy mode)'
+    $res = $null
+    try {
+        $res = Set-GuardSystemProxyState -Enable $true -V2Root $V2rayNRoot
+        if ($res.V2rayNUpdated) {
+            Write-Ok 'updated v2rayN config: SystemProxyItem.SysProxyType = 1 (Auto Config)'
         }
-        [AiGuardWinInet]::NotifyProxyChanged()
-        # Also synchronize v2rayN guiNConfig.json if present
-        if (-not $V2rayNRoot) {
-            foreach ($cand in @('D:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'D:\v2rayN-windows-64-desktop', 'C:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'D:\v2rayN-windows-64', 'C:\v2rayN-windows-64', 'D:\v2rayN', 'C:\v2rayN', (Join-Path $env:LOCALAPPDATA 'v2rayN'), 'C:\Program Files\v2rayN')) {
-                if ($cand -and (Test-Path -LiteralPath (Join-Path $cand 'guiConfigs\guiNConfig.json'))) { $V2rayNRoot = $cand; break }
-            }
-        }
-        if ($V2rayNRoot -and (Test-Path -LiteralPath (Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json'))) {
-            try {
-                $guiCfgFile = Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json'
-                $guiCfg = Get-Content -LiteralPath $guiCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($guiCfg.SystemProxyItem -and $guiCfg.SystemProxyItem.SysProxyType -ne 0) {
-                    $guiCfg.SystemProxyItem.SysProxyType = 0
-                    $guiCfg | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $guiCfgFile -Encoding UTF8
-                    Write-Ok ('updated v2rayN config: SystemProxyItem.SysProxyType = 0 (Clear)')
-                }
-            } catch { }
+    }
+    catch {
+        Write-Warn ('WinINET update notice: ' + $_.Exception.Message)
+    }
+    $srvLabel = if ($res) { $res.ProxyServer } else { '127.0.0.1:10808' }
+    $hivesLabel = if ($res) { $res.UpdatedHives } else { 0 }
+    Write-Ok ('system proxy set to ' + $srvLabel + ' (updated hives=' + $hivesLabel + ')')
+    exit 0
+}
+
+# ------------------------------------------------------------------ ClearSystemProxy fast action
+if ($ClearSystemProxy) {
+    Write-Step 'turning off Windows WinINET system proxy (manual override)'
+    $res = $null
+    try {
+        $res = Set-GuardSystemProxyState -Enable $false -V2Root $V2rayNRoot
+        if ($res.V2rayNUpdated) {
+            Write-Ok 'updated v2rayN config: SystemProxyItem.SysProxyType = 0 (Clear)'
         }
     }
     catch {
         Write-Warn ('WinINET refresh notice: ' + $_.Exception.Message)
     }
-    Write-Ok ('system proxy disabled (updated hives=' + $cleared + ')')
+    $hivesLabel = if ($res) { $res.UpdatedHives } else { 0 }
+    Write-Ok ('system proxy disabled (updated hives=' + $hivesLabel + ')')
     Write-Note 'Notice: If v2rayN is running, please also verify that the bottom proxy dropdown in v2rayN is set to [Clear system proxy] (tray icon turns gray).'
     exit 0
 }
@@ -1307,53 +1365,16 @@ if ($applyExitCode -eq 0) {
         }
     }
 
-    # ------------------------------------------------------------------ Enforce Official TUN Recommended System Proxy Mode (ProxyEnable = 0)
-    Write-Step 'enforcing official recommended system proxy mode (ProxyEnable = 0, pure TUN mode)'
+    # ------------------------------------------------------------------ Enforce Default Auto System Proxy Mode (SysProxyType = 1, ProxyEnable = 1 when core ready)
+    Write-Step 'enforcing default auto system proxy mode (v2rayN SysProxyType = 1, dynamic local proxy port)'
     try {
-        $hkcuKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-        if (Test-Path -LiteralPath $hkcuKey) {
-            $cur = Get-ItemProperty -LiteralPath $hkcuKey -ErrorAction SilentlyContinue
-            if ($cur -and $cur.ProxyEnable -ne 0) {
-                Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyEnable' -Value 0 -Type DWord
-            }
+        $spRes = Set-GuardSystemProxyState -Enable $true -V2Root $V2rayNRoot -OnlyEnableWinInetIfCoreReady
+        if ($spRes.WinInetApplied) {
+            Write-Ok ('system proxy verified: ProxyEnable = 1 (' + $spRes.ProxyServer + ', default auto-system-proxy mode for chained/residential nodes)')
         }
-        foreach ($hive in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
-            if ($hive.PSChildName -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$') { continue }
-            $ik = 'Registry::HKEY_USERS\' + $hive.PSChildName + '\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-            $ie = Get-ItemProperty -LiteralPath $ik -ErrorAction SilentlyContinue
-            if ($ie -and $ie.ProxyEnable -ne 0) {
-                Set-ItemProperty -LiteralPath $ik -Name 'ProxyEnable' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-            }
+        else {
+            Write-Warn ('proxy core not running right now; kept WinINET ProxyEnable = 0 to avoid dead proxy, and set v2rayN SysProxyType = 1 (will auto-enable ' + $spRes.ProxyServer + ' on launch)')
         }
-        $winInetDef = @'
-using System;
-using System.Runtime.InteropServices;
-public static class AiGuardWinInet {
-    [DllImport("wininet.dll", SetLastError = true)]
-    public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
-    public static void NotifyProxyChanged() {
-        InternetSetOption(IntPtr.Zero, 39, IntPtr.Zero, 0);
-        InternetSetOption(IntPtr.Zero, 37, IntPtr.Zero, 0);
-    }
-}
-'@
-        if (-not ('AiGuardWinInet' -as [type])) {
-            Add-Type -TypeDefinition $winInetDef -ErrorAction SilentlyContinue | Out-Null
-        }
-        if ('AiGuardWinInet' -as [type]) {
-            [AiGuardWinInet]::NotifyProxyChanged()
-        }
-        if ($V2rayNRoot -and (Test-Path -LiteralPath (Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json'))) {
-            try {
-                $guiCfgFile = Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json'
-                $guiCfg = Get-Content -LiteralPath $guiCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($guiCfg.SystemProxyItem -and $guiCfg.SystemProxyItem.SysProxyType -ne 0) {
-                    $guiCfg.SystemProxyItem.SysProxyType = 0
-                    $guiCfg | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $guiCfgFile -Encoding UTF8
-                }
-            } catch { }
-        }
-        Write-Ok 'system proxy verified: ProxyEnable = 0 (official TUN recommended mode: pure virtual NIC routing, 0 WinINET conflict)'
     }
     catch {
         Write-Warn ('system proxy verification notice: ' + $_.Exception.Message)

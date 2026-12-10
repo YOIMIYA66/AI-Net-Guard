@@ -236,34 +236,28 @@ function Get-ConfiguredNodeInfo {
     $cfgPath = Join-Path $V2rayNRoot 'binConfigs\config.json'
     if (-not (Test-Path -LiteralPath $cfgPath)) { return [pscustomobject]@{ CoreType = 'xray'; Address = ''; Ips = @() } }
     $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $coreType = 'xray'
-    $node = ''
-    $xOut = $cfg.outbounds | Where-Object { $_.protocol -in @('vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'wireguard', 'socks', 'http') } | Select-Object -First 1
-    if ($xOut) {
-        $node = [string]$xOut.settings.address
-        if (-not $node -and $xOut.settings.vnext) { $node = [string]$xOut.settings.vnext[0].address }
-        if (-not $node -and $xOut.settings.servers) { $node = [string]$xOut.settings.servers[0].address }
-    }
-    else {
-        $sOut = $cfg.outbounds | Where-Object { $_.type -in @('hysteria2', 'hysteria', 'tuic', 'vless', 'vmess', 'trojan', 'shadowsocks', 'wireguard', 'anytls', 'socks', 'http') } | Select-Object -First 1
-        if ($sOut) {
-            $coreType = 'sing-box'
-            $node = [string]$sOut.server
-            if (-not $node -and $sOut.peers) { $node = [string]$sOut.peers[0].server }
-        }
-    }
+    $parsed = Get-GuardProxyConfigEndpoints -Cfg $cfg
+    if (-not $parsed) { return [pscustomobject]@{ CoreType = 'xray'; Address = ''; Ips = @() } }
+    $coreType = [string]$parsed.CoreType
+    $node = [string]$parsed.Address
+    $rawAddrs = if ($parsed.Addresses -and $parsed.Addresses.Count -gt 0) { @($parsed.Addresses) } else { @($node) }
     $ips = @()
-    if ($node -match '^\d{1,3}(\.\d{1,3}){3}$') {
-        $ips = @($node)
-    }
-    elseif ($node) {
-        try {
-            $doh = (Invoke-DirectHttp -Url ('https://223.5.5.5/resolve?name=' + [uri]::EscapeDataString($node) + '&type=A') -TimeoutSec 4).Content | ConvertFrom-Json
-            $ips = @($doh.Answer | Where-Object { $_.type -eq 1 -and $_.data -match '^\d{1,3}(\.\d{1,3}){3}$' } | ForEach-Object { [string]$_.data })
+    foreach ($ra in $rawAddrs) {
+        if (-not $ra) { continue }
+        if ($ra -match '^\d{1,3}(\.\d{1,3}){3}$') {
+            $ips += $ra
         }
-        catch { }
-        if ($ips.Count -eq 0) {
-            $ips = @(Resolve-DnsName -Name $node -Type A -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress } | Select-Object -ExpandProperty IPAddress)
+        else {
+            $resIps = @()
+            try {
+                $doh = (Invoke-DirectHttp -Url ('https://223.5.5.5/resolve?name=' + [uri]::EscapeDataString($ra) + '&type=A') -TimeoutSec 4).Content | ConvertFrom-Json
+                $resIps = @($doh.Answer | Where-Object { $_.type -eq 1 -and $_.data -match '^\d{1,3}(\.\d{1,3}){3}$' } | ForEach-Object { [string]$_.data })
+            }
+            catch { }
+            if ($resIps.Count -eq 0) {
+                $resIps = @(Resolve-DnsName -Name $ra -Type A -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress } | Select-Object -ExpandProperty IPAddress)
+            }
+            $ips += @($resIps)
         }
     }
     [pscustomobject]@{

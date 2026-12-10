@@ -42,6 +42,9 @@ if (-not $V2rayNRoot) {
     }
 }
 $script:results = @()
+foreach ($candCommon in @((Join-Path $PSScriptRoot 'lib-guard-common.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-guard-common.ps1'), (Join-Path $Root 'lib-guard-common.ps1'))) {
+    if ($candCommon -and (Test-Path -LiteralPath $candCommon)) { . $candCommon; break }
+}
 
 function Check {
     param([string]$Name, [scriptblock]$Body, [string]$Expect)
@@ -126,43 +129,33 @@ function Get-HttpExceptionCode($ErrorRecord) {
 function Get-NodeInfo {
     $cfgPath = Join-Path $V2rayNRoot 'binConfigs\config.json'
     $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $addr = ''
-    $port = ''
-    $net = ''
-    $n = $cfg.outbounds | Where-Object { $_.protocol -in @('vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'wireguard', 'socks', 'http') } | Select-Object -First 1
-    if ($n) {
-        $addr = [string]$n.settings.address
-        $port = [string]$n.settings.port
-        if (-not $addr -and $n.settings.vnext) {
-            $addr = [string]$n.settings.vnext[0].address
-            $port = [string]$n.settings.vnext[0].port
-        }
-        if (-not $addr -and $n.settings.servers) {
-            $addr = [string]$n.settings.servers[0].address
-            $port = [string]$n.settings.servers[0].port
-        }
-        $net = [string]$n.streamSettings.network
-    }
-    else {
-        $sn = $cfg.outbounds | Where-Object { $_.type -in @('hysteria2', 'hysteria', 'tuic', 'vless', 'vmess', 'trojan', 'shadowsocks', 'wireguard', 'anytls', 'socks', 'http') } | Select-Object -First 1
-        if (-not $sn) { throw 'no proxy outbound in config.json' }
-        $addr = [string]$sn.server
-        $port = [string]$sn.server_port
-        $net = [string]$sn.type
-    }
+    $parsed = if (Get-Command Get-GuardProxyConfigEndpoints -ErrorAction SilentlyContinue) { Get-GuardProxyConfigEndpoints -Cfg $cfg } else { $null }
+    if (-not $parsed) { throw 'no proxy outbound in config.json' }
+    $addr = [string]$parsed.Address
+    $rawAddrs = if ($parsed.Addresses -and $parsed.Addresses.Count -gt 0) { @($parsed.Addresses) } else { @($addr) }
+    $port = [string]$parsed.Port
+    $net = [string]$parsed.Network
     if (-not $addr) { throw 'no node address in config.json' }
-    $ips = @($addr)
-    if ($addr -notmatch '^\d{1,3}(\.\d{1,3}){3}$') {
-        $ips = @()
-        try {
-            $doh = (Invoke-DirectHttp -Url ('https://223.5.5.5/resolve?name=' + [uri]::EscapeDataString($addr) + '&type=A') -TimeoutSec 4).Content | ConvertFrom-Json
-            $ips = @($doh.Answer | Where-Object { $_.type -eq 1 -and $_.data -match '^\d{1,3}(\.\d{1,3}){3}$' } | ForEach-Object { [string]$_.data })
+    $ips = @()
+    foreach ($ra in $rawAddrs) {
+        if (-not $ra) { continue }
+        if ($ra -match '^\d{1,3}(\.\d{1,3}){3}$') {
+            $ips += $ra
         }
-        catch { }
-        if ($ips.Count -eq 0) {
-            $ips = @(Resolve-DnsName -Name $addr -Type A -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress } | Select-Object -ExpandProperty IPAddress)
+        else {
+            $resIps = @()
+            try {
+                $doh = (Invoke-DirectHttp -Url ('https://223.5.5.5/resolve?name=' + [uri]::EscapeDataString($ra) + '&type=A') -TimeoutSec 4).Content | ConvertFrom-Json
+                $resIps = @($doh.Answer | Where-Object { $_.type -eq 1 -and $_.data -match '^\d{1,3}(\.\d{1,3}){3}$' } | ForEach-Object { [string]$_.data })
+            }
+            catch { }
+            if ($resIps.Count -eq 0) {
+                $resIps = @(Resolve-DnsName -Name $ra -Type A -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress } | Select-Object -ExpandProperty IPAddress)
+            }
+            $ips += @($resIps)
         }
     }
+    $ips = @($ips | Where-Object { $_ } | Select-Object -Unique)
     [pscustomobject]@{
         Address = $addr
         Ips     = $ips
@@ -373,12 +366,12 @@ Check 'system proxy hygiene' {
         if ($xrayProcs.Count -eq 0) {
             throw ('ProxyEnable=1 (' + $ie.ProxyServer + ') while xray.exe is stopped - clear system proxy so domestic sites work')
         }
-        'system proxy ON (' + $ie.ProxyServer + ') + xray running (tip: turn off system proxy in v2rayN for clean TUN-only toggling)'
+        'system proxy ON (' + $ie.ProxyServer + ') + proxy core running (default auto-system-proxy mode)'
     }
     else {
-        'system proxy OFF (clean TUN-only control)'
+        'system proxy OFF (manual override; enable auto system proxy if using chained/residential nodes)'
     }
-} 'no dead proxy; TUN-only recommended'
+} 'no dead proxy; auto system proxy active when core runs'
 
 # ---------------------------------------------------------------- functional
 Write-Host ''
