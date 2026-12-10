@@ -765,6 +765,7 @@ else {
         if (-not $policy.DisablePhysicalIpv6)  { $ksArgs += '-SkipIpv6Block' }
         if (-not $policy.QuarantineRogueAllow) { $ksArgs += '-KeepExistingAllowRules' }
         & $psExe @ksArgs
+        if ($LASTEXITCODE -ne 0) { throw ('02-killswitch.ps1 repair exited with code ' + $LASTEXITCODE) }
         if (Get-Command New-GuardFwReadCache -ErrorAction SilentlyContinue) {
             $applyFwCache = New-GuardFwReadCache -Prefix 'AI-Guard-'
             $useApplyCom = [bool]($applyFwCache -and $applyFwCache.ComReady)

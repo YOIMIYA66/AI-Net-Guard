@@ -49,4 +49,7 @@ jobs:
 
       - name: Run Script Regression Suite
         shell: pwsh
-        run: .\tests\test-stun-ports.ps1
+        run: |
+          .\tests\test-stun-ports.ps1
+          .\tests\test-browser-policy.ps1
+          .\tests\test-system-proxy-and-chain.ps1
