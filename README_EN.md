@@ -8,7 +8,7 @@
 
 Built for AI coding agents (`Claude Code` · `Cursor` · `Codex` · `Gemini CLI`) and TUN proxies (`v2rayN` · `Xray` · `sing-box` · `Mihomo`) — `0 MB` idle RAM, `0 ms` fail-closed drop on TUN loss, and line-rate domestic & LAN direct traffic.
 
-[![Release](https://badgen.net/github/release/YOIMIYA66/AI-Net-Guard?label=Release&color=3b82f6)](https://github.com/YOIMIYA66/AI-Net-Guard/releases/latest)
+[![Release](https://flat.badgen.net/github/release/YOIMIYA66/AI-Net-Guard?label=Release&color=3b82f6)](https://github.com/YOIMIYA66/AI-Net-Guard/releases/latest)
 [![CI Build](https://github.com/YOIMIYA66/AI-Net-Guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/YOIMIYA66/AI-Net-Guard/actions/workflows/ci.yml)
 [![License: MIT](docs/assets/badges/license.svg)](LICENSE)
 [![Windows](docs/assets/badges/windows.svg)](#quick-start)
