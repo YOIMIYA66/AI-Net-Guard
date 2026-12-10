@@ -469,25 +469,7 @@ namespace AiNetGuard.Gui
             SystemProxyBanner.Visibility = Visibility.Visible;
             if (_snapshot.SystemProxyEnabled)
             {
-                // Proxy is enabled (WinINET active, non-recommended state for TUN)
-                SystemProxyBanner.Background = new SolidColorBrush(Color.FromRgb(254, 252, 232)); // #FEFCE8 soft amber tint
-                SystemProxyBanner.BorderBrush = new SolidColorBrush(Color.FromRgb(253, 224, 71));  // #FDE047 amber border
-                if (SystemProxyIconPath != null)
-                {
-                    SystemProxyIconPath.Data = (Geometry)FindResource("IconAlertTriangle");
-                    SystemProxyIconPath.Stroke = new SolidColorBrush(Color.FromRgb(217, 119, 6));
-                }
-                SystemProxyText.Foreground = new SolidColorBrush(Color.FromRgb(133, 77, 14));     // #854D0E dark amber
-                SystemProxyText.Text = LocalizationService.T("SystemProxyOn", _snapshot.SystemProxyServer);
-
-                ClearSysProxyBtn.Content = LocalizationService.T("ClearSysProxyBtnOff");
-                ClearSysProxyBtn.Background = Brushes.White;
-                ClearSysProxyBtn.Foreground = new SolidColorBrush(Color.FromRgb(220, 38, 38));     // #DC2626 danger red
-                ClearSysProxyBtn.BorderBrush = new SolidColorBrush(Color.FromRgb(252, 165, 165));  // #FCA5A5
-            }
-            else
-            {
-                // Proxy is cleared (official recommended clean TUN state)
+                // Proxy is enabled (default recommended auto-system-proxy mode for residential/chained nodes)
                 SystemProxyBanner.Background = new SolidColorBrush(Color.FromRgb(240, 253, 244)); // #F0FDF4 soft green tint
                 SystemProxyBanner.BorderBrush = new SolidColorBrush(Color.FromRgb(134, 239, 172)); // #86EFAC emerald border
                 if (SystemProxyIconPath != null)
@@ -496,6 +478,24 @@ namespace AiNetGuard.Gui
                     SystemProxyIconPath.Stroke = new SolidColorBrush(Color.FromRgb(22, 163, 74));
                 }
                 SystemProxyText.Foreground = new SolidColorBrush(Color.FromRgb(22, 101, 52));     // #166534 dark forest green
+                SystemProxyText.Text = LocalizationService.T("SystemProxyOn", _snapshot.SystemProxyServer);
+
+                ClearSysProxyBtn.Content = LocalizationService.T("ClearSysProxyBtnOff");
+                ClearSysProxyBtn.Background = Brushes.White;
+                ClearSysProxyBtn.Foreground = new SolidColorBrush(Color.FromRgb(71, 85, 105));     // #475569 slate
+                ClearSysProxyBtn.BorderBrush = new SolidColorBrush(Color.FromRgb(203, 213, 225));  // #CBD5E1
+            }
+            else
+            {
+                // Proxy is disabled (manual override; auto-system-proxy recommended for residential/chained nodes)
+                SystemProxyBanner.Background = new SolidColorBrush(Color.FromRgb(254, 252, 232)); // #FEFCE8 soft amber tint
+                SystemProxyBanner.BorderBrush = new SolidColorBrush(Color.FromRgb(253, 224, 71));  // #FDE047 amber border
+                if (SystemProxyIconPath != null)
+                {
+                    SystemProxyIconPath.Data = (Geometry)FindResource("IconAlertTriangle");
+                    SystemProxyIconPath.Stroke = new SolidColorBrush(Color.FromRgb(217, 119, 6));
+                }
+                SystemProxyText.Foreground = new SolidColorBrush(Color.FromRgb(133, 77, 14));     // #854D0E dark amber
                 SystemProxyText.Text = LocalizationService.T("SystemProxyOff");
 
                 ClearSysProxyBtn.Content = LocalizationService.T("ClearSysProxyBtnOn");
@@ -1252,7 +1252,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
             ExpandConsole();
             bool enableAction = !_snapshot.SystemProxyEnabled;
             string busyMsg = enableAction
-                ? (LocalizationService.IsEnglish ? "Configuring Windows system proxy to 127.0.0.1:10809..." : "正在配置 Windows 系统代理为 127.0.0.1:10809 并刷新 WinINET...")
+                ? (LocalizationService.IsEnglish ? "Configuring Windows auto system proxy and refreshing WinINET..." : "正在自动配置 Windows 系统代理并刷新 WinINET...")
                 : (LocalizationService.IsEnglish ? "Disabling Windows system proxy and refreshing WinINET..." : "正在关闭系统代理并刷新 WinINET...");
             SetBusy(true, busyMsg);
             try

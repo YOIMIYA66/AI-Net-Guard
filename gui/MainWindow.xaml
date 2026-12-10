@@ -210,9 +210,9 @@
                     </Grid.ColumnDefinitions>
                     <Path x:Name="SystemProxyIconPath" Grid.Column="0" Data="{StaticResource IconCheckCircle}" Stroke="#16A34A" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="15" Height="15" Stretch="Uniform" Margin="0,0,9,0" VerticalAlignment="Center"/>
                     <TextBlock x:Name="SystemProxyText" Grid.Column="1" VerticalAlignment="Center" Foreground="#166534" FontSize="12" TextWrapping="Wrap"
-                               Text="Windows 系统代理：当前处于 ProxyEnable = 0（已清除代理 · 官方推荐 TUN 纯净状态，全量流量无感走虚拟网卡，免 WinINET 冲突）。"/>
-                    <Button x:Name="ClearSysProxyBtn" Grid.Column="2" Content="临时开启系统代理" Padding="12,5" FontSize="11.5" FontWeight="SemiBold" Cursor="Hand"
-                            Background="#FFFFFF" Foreground="#15803D" BorderBrush="#22C55E" BorderThickness="1" Margin="12,0,0,0" Click="ClearSysProxyBtn_Click"/>
+                               Text="Windows 系统代理：默认自动配置模式（ProxyEnable = 1 · 兼容家宽/链式节点与全系统 HTTP/HTTPS 流量）。"/>
+                    <Button x:Name="ClearSysProxyBtn" Grid.Column="2" Content="临时关闭系统代理" Padding="12,5" FontSize="11.5" FontWeight="SemiBold" Cursor="Hand"
+                            Background="#FFFFFF" Foreground="#475569" BorderBrush="#CBD5E1" BorderThickness="1" Margin="12,0,0,0" Click="ClearSysProxyBtn_Click"/>
                 </Grid>
             </Border>
         </StackPanel>

@@ -338,83 +338,16 @@ if (-not (Test-Path -LiteralPath $cfgPath)) { throw ('missing proxy config: ' + 
 $cfgItem = Get-Item -LiteralPath $cfgPath
 
 $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$coreType = 'xray'
-$address = ''
-$proto = ''
-$network = ''
-$udp = $false
-$baseTcpPorts = @()
-$baseUdpPorts = @()
-
-$xNode = $cfg.outbounds | Where-Object { $_.protocol -in @('vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'wireguard', 'socks', 'http') } | Select-Object -First 1
-if ($xNode) {
-    $address = [string]$xNode.settings.address
-    $port = [string]$xNode.settings.port
-    if (-not $address -and $xNode.settings.vnext) {
-        $address = [string]$xNode.settings.vnext[0].address
-        $port = [string]$xNode.settings.vnext[0].port
-    }
-    if (-not $address -and $xNode.settings.servers) {
-        $address = [string]$xNode.settings.servers[0].address
-        $port = [string]$xNode.settings.servers[0].port
-    }
-    if (-not $address -and $xNode.settings.peers) {
-        $ep = [string]$xNode.settings.peers[0].endpoint
-        if ($ep -match '^(.+):(\d+)$') { $address = $matches[1].Trim('[', ']'); $port = $matches[2] }
-    }
-    $network = [string]$xNode.streamSettings.network
-    $proto = [string]$xNode.protocol
-    $alpn = @($xNode.streamSettings.tlsSettings.alpn) + @($xNode.streamSettings.realitySettings.alpn)
-    if ($network -match '(?i)quic|kcp|hysteria|wireguard' -or $proto -match '(?i)hysteria|wireguard' -or ($alpn -contains 'h3')) { $udp = $true }
-    $baseTcpPorts = @($port)
-    if ($udp) { $baseUdpPorts = if ($network -match '(?i)kcp') { @('1-65535') } else { @($port) } }
-}
-else {
-    $sList = @($cfg.outbounds | Where-Object { $_.type -in @('hysteria2', 'hysteria', 'tuic', 'vless', 'vmess', 'trojan', 'shadowsocks', 'wireguard', 'anytls', 'socks', 'http') })
-    if ($sList.Count -eq 0) { throw 'no proxy outbound found in config.json (checked Xray and sing-box schemas)' }
-    $sNode = $sList[0]
-    $coreType = 'sing-box'
-    $addresses = @()
-    $ports = @()
-    $baseTcpPorts = @()
-    $udp = $false
-    foreach ($item in $sList) {
-        $ia = [string]$item.server
-        $ipList = @()
-        if ($item.server_port) { $ipList += ([string]$item.server_port) }
-        if ($item.server_ports) {
-            foreach ($sp in @($item.server_ports)) {
-                $norm = ([string]$sp).Replace(':', '-').Trim()
-                if ($norm) { $ipList += $norm }
-            }
-        }
-        if (-not $ia -and $item.peers) {
-            $ia = [string]$item.peers[0].server
-            if ($item.peers[0].server_port) { $ipList += ([string]$item.peers[0].server_port) }
-        }
-        if ($ia) { $addresses += $ia }
-        $ipList = @($ipList | Where-Object { $_ } | Select-Object -Unique)
-        if ($ipList.Count -gt 0) {
-            $ports += $ipList
-            $pType = [string]$item.type
-            $pNet = if ($item.transport -and $item.transport.type) { [string]$item.transport.type } else { $pType }
-            $pAlpn = @()
-            try { if ($item.tls -and $item.tls.alpn) { $pAlpn += @($item.tls.alpn) } } catch { }
-            if (($pType -in @('hysteria2', 'hysteria', 'tuic', 'wireguard')) -or ($pNet -match '(?i)quic') -or ($pAlpn -contains 'h3')) {
-                $udp = $true
-            }
-            if ($pType -in @('hysteria2', 'hysteria', 'tuic', 'wireguard')) { $baseTcpPorts += $ipList[0] }
-            else { $baseTcpPorts += $ipList }
-        }
-    }
-    $addresses = @($addresses | Where-Object { $_ } | Select-Object -Unique)
-    $ports = @($ports | Where-Object { $_ } | Select-Object -Unique)
-    $baseTcpPorts = @($baseTcpPorts | Where-Object { $_ } | Select-Object -Unique)
-    $address = if ($addresses.Count -gt 0) { $addresses[0] } else { '' }
-    $proto = [string]$sNode.type
-    $network = if ($sNode.transport -and $sNode.transport.type) { [string]$sNode.transport.type } else { $proto }
-    if ($udp) { $baseUdpPorts = @($ports) }
-}
+$parsedNode = Get-GuardProxyConfigEndpoints -Cfg $cfg
+if (-not $parsedNode) { throw 'no proxy outbound found in config.json (checked Xray and sing-box schemas)' }
+$coreType = [string]$parsedNode.CoreType
+$address = [string]$parsedNode.Address
+$addresses = @($parsedNode.Addresses)
+$proto = [string]$parsedNode.Protocol
+$network = [string]$parsedNode.Network
+$udp = [bool]$parsedNode.Udp
+$baseTcpPorts = @($parsedNode.TcpPorts)
+$baseUdpPorts = @($parsedNode.UdpPorts)
 
 if (-not $address) { throw 'cannot find node address in config.json' }
 $coreExe = Resolve-CoreExe -CoreType $coreType

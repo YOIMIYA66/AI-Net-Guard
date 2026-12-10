@@ -91,6 +91,16 @@ if (Test-Path -LiteralPath $tbpTest) {
     }
 }
 
+# ------------------------------------------------------------------ 1d. System-proxy & chained-outbound regression gate
+$tSysProxyTest = Join-Path $RepoRoot 'tests\test-system-proxy-and-chain.ps1'
+if (Test-Path -LiteralPath $tSysProxyTest) {
+    Write-BuildStep 'running system-proxy & chained-outbound regression test (tests\test-system-proxy-and-chain.ps1)'
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tSysProxyTest
+    if ($LASTEXITCODE -ne 0) {
+        throw ('system-proxy & chained-outbound regression test failed (exit ' + $LASTEXITCODE + ')')
+    }
+}
+
 # ------------------------------------------------------------------ 2. Generate vector multi-size app.ico
 Write-BuildStep 'generating vector shield icon (gui\obj\app.ico)'
 Add-Type -AssemblyName System.Drawing

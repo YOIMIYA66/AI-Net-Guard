@@ -142,10 +142,10 @@ namespace AiNetGuard.Gui.Services
             ["V2rayNInvalid"] = "未找到配置",
 
             // System Proxy Banner
-            ["SystemProxyOn"] = "Windows 系统代理：已开启为 {0}（WinINET 代理生效中，若已开 TUN 建议清除）",
-            ["SystemProxyOff"] = "Windows 系统代理：已清除 (ProxyEnable=0 · 官方推荐 TUN 纯净状态，全量流量无感走虚拟网卡，免 WinINET 冲突)",
-            ["ClearSysProxyBtnOff"] = "恢复为官方推荐状态 (清除代理)",
-            ["ClearSysProxyBtnOn"] = "临时开启系统代理",
+            ["SystemProxyOn"] = "Windows 系统代理：已自动开启为 {0}（默认推荐模式 · 兼容家宽/链式节点与全系统 HTTP/HTTPS 流量）",
+            ["SystemProxyOff"] = "Windows 系统代理：当前已关闭 (ProxyEnable=0) · 如使用家宽/链式节点建议恢复自动设置系统代理",
+            ["ClearSysProxyBtnOff"] = "临时关闭系统代理",
+            ["ClearSysProxyBtnOn"] = "恢复默认自动设置系统代理",
 
             // Presets
             ["PresetsTitle"] = "防护方案预设",
@@ -257,10 +257,10 @@ namespace AiNetGuard.Gui.Services
             ["V2rayNInvalid"] = "Config Not Found",
 
             // System Proxy Banner
-            ["SystemProxyOn"] = "Windows System Proxy: Enabled at {0} (WinINET proxy active, clearing is recommended if TUN is ON)",
-            ["SystemProxyOff"] = "Windows System Proxy: Cleared (ProxyEnable=0 · Official Recommended Pure State, TUN Kernel Routing, 0 WinINET Conflicts)",
-            ["ClearSysProxyBtnOff"] = "Restore to Official Recommended (Clear Proxy)",
-            ["ClearSysProxyBtnOn"] = "Temporarily Enable System Proxy",
+            ["SystemProxyOn"] = "Windows System Proxy: Auto-enabled at {0} (Default Recommended · Compatible with residential/chained nodes)",
+            ["SystemProxyOff"] = "Windows System Proxy: Disabled (ProxyEnable=0) · Enabling auto system proxy is recommended for residential/chained nodes",
+            ["ClearSysProxyBtnOff"] = "Temporarily Clear System Proxy",
+            ["ClearSysProxyBtnOn"] = "Restore Default Auto System Proxy",
 
             // Presets
             ["PresetsTitle"] = "Security Presets",
