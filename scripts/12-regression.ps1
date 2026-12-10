@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.10 - automated regression suite (policy-aware, TUN-on/off & multi-core aware, zero capture bloat).
+    AI-Net-Guard v5.10.0 - automated regression suite (policy-aware, TUN-on/off & multi-core aware, zero capture bloat).
 
 .DESCRIPTION
     Verifies the v5.4 static guard end-to-end. Read-only, except for a temporary
@@ -42,6 +42,12 @@ foreach ($cand in @((Join-Path $PSScriptRoot 'lib-guard-common.ps1'), (Join-Path
 }
 if ($libCommonReg) { . $libCommonReg }
 
+$libBrowserReg = ''
+foreach ($cand in @((Join-Path $PSScriptRoot 'lib-browser-policy.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-browser-policy.ps1'), (Join-Path $Root 'lib-browser-policy.ps1'))) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libBrowserReg = $cand; break }
+}
+if ($libBrowserReg) { . $libBrowserReg }
+
 $policyFile = Join-Path $Root 'backup\guard-policy.json'
 $guardPolicyDefaults = [ordered]@{
     Version              = '5.5'
@@ -61,6 +67,7 @@ $guardPolicyDefaults = [ordered]@{
     PreferIpv4Prefix     = $true
     ZeroResidentMonitor  = $true
     AutoNodeSync         = $true
+    AutoSystemProxy      = $true
     AutoHealStaleProxy   = $true
     DomesticNtp          = $true
     HardenInstallAcl     = $true
@@ -236,34 +243,28 @@ function Get-ConfiguredNodeInfo {
     $cfgPath = Join-Path $V2rayNRoot 'binConfigs\config.json'
     if (-not (Test-Path -LiteralPath $cfgPath)) { return [pscustomobject]@{ CoreType = 'xray'; Address = ''; Ips = @() } }
     $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $coreType = 'xray'
-    $node = ''
-    $xOut = $cfg.outbounds | Where-Object { $_.protocol -in @('vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'wireguard', 'socks', 'http') } | Select-Object -First 1
-    if ($xOut) {
-        $node = [string]$xOut.settings.address
-        if (-not $node -and $xOut.settings.vnext) { $node = [string]$xOut.settings.vnext[0].address }
-        if (-not $node -and $xOut.settings.servers) { $node = [string]$xOut.settings.servers[0].address }
-    }
-    else {
-        $sOut = $cfg.outbounds | Where-Object { $_.type -in @('hysteria2', 'hysteria', 'tuic', 'vless', 'vmess', 'trojan', 'shadowsocks', 'wireguard', 'anytls', 'socks', 'http') } | Select-Object -First 1
-        if ($sOut) {
-            $coreType = 'sing-box'
-            $node = [string]$sOut.server
-            if (-not $node -and $sOut.peers) { $node = [string]$sOut.peers[0].server }
-        }
-    }
+    $parsed = Get-GuardProxyConfigEndpoints -Cfg $cfg
+    if (-not $parsed) { return [pscustomobject]@{ CoreType = 'xray'; Address = ''; Ips = @() } }
+    $coreType = [string]$parsed.CoreType
+    $node = [string]$parsed.Address
+    $rawAddrs = if ($parsed.Addresses -and $parsed.Addresses.Count -gt 0) { @($parsed.Addresses) } else { @($node) }
     $ips = @()
-    if ($node -match '^\d{1,3}(\.\d{1,3}){3}$') {
-        $ips = @($node)
-    }
-    elseif ($node) {
-        try {
-            $doh = (Invoke-DirectHttp -Url ('https://223.5.5.5/resolve?name=' + [uri]::EscapeDataString($node) + '&type=A') -TimeoutSec 4).Content | ConvertFrom-Json
-            $ips = @($doh.Answer | Where-Object { $_.type -eq 1 -and $_.data -match '^\d{1,3}(\.\d{1,3}){3}$' } | ForEach-Object { [string]$_.data })
+    foreach ($ra in $rawAddrs) {
+        if (-not $ra) { continue }
+        if ($ra -match '^\d{1,3}(\.\d{1,3}){3}$') {
+            $ips += $ra
         }
-        catch { }
-        if ($ips.Count -eq 0) {
-            $ips = @(Resolve-DnsName -Name $node -Type A -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress } | Select-Object -ExpandProperty IPAddress)
+        else {
+            $resIps = @()
+            try {
+                $doh = (Invoke-DirectHttp -Url ('https://223.5.5.5/resolve?name=' + [uri]::EscapeDataString($ra) + '&type=A') -TimeoutSec 4).Content | ConvertFrom-Json
+                $resIps = @($doh.Answer | Where-Object { $_.type -eq 1 -and $_.data -match '^\d{1,3}(\.\d{1,3}){3}$' } | ForEach-Object { [string]$_.data })
+            }
+            catch { }
+            if ($resIps.Count -eq 0) {
+                $resIps = @(Resolve-DnsName -Name $ra -Type A -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress } | Select-Object -ExpandProperty IPAddress)
+            }
+            $ips += @($resIps)
         }
     }
     [pscustomobject]@{
@@ -273,7 +274,7 @@ function Get-ConfiguredNodeInfo {
     }
 }
 
-W ('=== AI-Net-Guard v5.9.10 regression ' + (Get-Date -Format 'o') + ' ===')
+W ('=== AI-Net-Guard v5.10.0 regression ' + (Get-Date -Format 'o') + ' ===')
 function Get-ActiveIpPhysicalNics {
     @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object {
         $_.OperationalStatus -eq 'Up' -and
@@ -454,20 +455,37 @@ Check 'WebRTC STUN/TURN leak-shield policy' {
     $t = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-TCP' -ErrorAction SilentlyContinue
     $lu = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-UDP' -ErrorAction SilentlyContinue
     $lt = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-TCP' -ErrorAction SilentlyContinue
-    $c = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
-    $e = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
+    if (-not $libBrowserReg) { throw 'lib-browser-policy.ps1 not found; cannot check the Chrome/Edge policy names' }
+    $st = Get-GuardBrowserWebRtcStatus -Root $Root
+    $chromeRow = @($st.Rows | Where-Object { $_.Browser -eq 'Chrome' })[0]
+    $edgeRow = @($st.Rows | Where-Object { $_.Browser -eq 'Edge' })[0]
     if ($guardPolicy.BlockWebRtcLeak) {
         if (-not $u -or $u.Enabled -ne 'True' -or -not $t -or $t.Enabled -ne 'True' -or -not $lu -or $lu.Enabled -ne 'True' -or -not $lt -or $lt.Enabled -ne 'True') {
             throw 'WebRTC firewall rules missing or disabled'
         }
-        if ($c -ne 'disable_non_proxied_udp' -or $e -ne 'disable_non_proxied_udp') {
-            throw ('Chromium WebRtcIPHandlingPolicy mismatch: Chrome=' + $c + ' Edge=' + $e)
+        if (-not $chromeRow.Configured) {
+            throw ('Chrome ' + $chromeRow.PolicyName + ' mismatch: value=' + $chromeRow.ConfiguredValue)
         }
-        'FW(NIC+LocalIP UDP/TCP)=ON, Chrome+Edge=disable_non_proxied_udp'
+        if (-not $edgeRow.Configured) {
+            throw ('Edge ' + $edgeRow.PolicyName + ' mismatch: value=' + $edgeRow.ConfiguredValue)
+        }
+        if ($chromeRow.LegacyPresent -or $edgeRow.LegacyPresent) {
+            throw ('unknown legacy policy ' + $GuardBrowserPolicy.LegacyWebRtcName + ' is still present')
+        }
+        $edgeNote = $(if ($edgeRow.Applicability -eq 'Applies') { 'applied' } else { 'configured but NOT applied (' + $edgeRow.Applicability + ')' })
+        'FW(NIC+LocalIP UDP/TCP)=ON, Chrome ' + $chromeRow.PolicyName + '=' + $chromeRow.ConfiguredValue +
+            ', Edge ' + $edgeRow.PolicyName + '=' + $edgeRow.ConfiguredValue + ' [' + $edgeNote + ']'
     }
     else {
         'WebRTC leak-shield disabled by user policy'
     }
+}
+
+Check 'WebRTC per-URL override / local-IP allowlist (read-only)' {
+    if (-not $libBrowserReg) { throw 'lib-browser-policy.ps1 not found; cannot scan for overrides' }
+    $conf = @(Get-GuardBrowserPolicyConflict)
+    if ($conf.Count -eq 0) { return 'none on HKLM or HKCU for Chrome and Edge' }
+    return ('detected, not modified: ' + (($conf | ForEach-Object { $_.Key + ' ' + $_.Name }) -join '; '))
 }
 
 Check 'B1 STUN route guard present in core routing table' {

@@ -78,6 +78,29 @@ if (Test-Path -LiteralPath $tportTest) {
     }
 }
 
+# ------------------------------------------------------------------ 1c. Browser policy-name regression gate
+# The Chrome/Edge policy names live only in scripts\lib-browser-policy.ps1. This test
+# proves no script kept a local copy and exercises apply/restore/migration against a
+# sandbox registry key, so a build never ships an unknown policy name again.
+$tbpTest = Join-Path $RepoRoot 'tests\test-browser-policy.ps1'
+if (Test-Path -LiteralPath $tbpTest) {
+    Write-BuildStep 'running browser policy regression test (tests\test-browser-policy.ps1)'
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tbpTest
+    if ($LASTEXITCODE -ne 0) {
+        throw ('browser policy regression test failed (exit ' + $LASTEXITCODE + ')')
+    }
+}
+
+# ------------------------------------------------------------------ 1d. System-proxy & chained-outbound regression gate
+$tSysProxyTest = Join-Path $RepoRoot 'tests\test-system-proxy-and-chain.ps1'
+if (Test-Path -LiteralPath $tSysProxyTest) {
+    Write-BuildStep 'running system-proxy & chained-outbound regression test (tests\test-system-proxy-and-chain.ps1)'
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tSysProxyTest
+    if ($LASTEXITCODE -ne 0) {
+        throw ('system-proxy & chained-outbound regression test failed (exit ' + $LASTEXITCODE + ')')
+    }
+}
+
 # ------------------------------------------------------------------ 2. Generate vector multi-size app.ico
 Write-BuildStep 'generating vector shield icon (gui\obj\app.ico)'
 Add-Type -AssemblyName System.Drawing

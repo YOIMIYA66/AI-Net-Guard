@@ -8,7 +8,7 @@
 
 专为 AI 编程智能体（`Claude Code` · `Cursor` · `Codex` · `Gemini CLI`）与 TUN 代理（`v2rayN` · `Xray` · `sing-box` · `Mihomo`）打造——`0 MB` 待机内存、`0 ms` 断网硬熔断、国内与局域网满速直连。
 
-[![Release](https://badgen.net/github/release/YOIMIYA66/AI-Net-Guard?label=Release&color=3b82f6)](https://github.com/YOIMIYA66/AI-Net-Guard/releases/latest)
+[![Release](https://flat.badgen.net/github/release/YOIMIYA66/AI-Net-Guard?label=Release&color=3b82f6)](https://github.com/YOIMIYA66/AI-Net-Guard/releases/latest)
 [![CI Build](https://github.com/YOIMIYA66/AI-Net-Guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/YOIMIYA66/AI-Net-Guard/actions/workflows/ci.yml)
 [![License: MIT](docs/assets/badges/license.svg)](LICENSE)
 [![Windows](docs/assets/badges/windows.svg)](#快速上手)

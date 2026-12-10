@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.10 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
+    AI-Net-Guard v5.10.0 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
 
 .DESCRIPTION
     Reads <Root>\backup\guard-policy.json (or -PolicyPath) and enforces all 16
@@ -16,8 +16,9 @@
         setting without overwriting baseline.json, restoring individual disabled
         features cleanly from the original baseline.
 
-    Also provides -ClearSystemProxy to turn off HKCU/HKU WinINET system proxy
-    and notify WinINET immediately so TUN toggle alone controls proxy routing.
+    Also provides -SetSystemProxy / -ClearSystemProxy to toggle HKCU/HKU WinINET
+    system proxy and sync v2rayN guiNConfig.json (default apply mode enables auto
+    system proxy for chained/residential IP nodes using v2rayN's active local port).
 
 .NOTES
     Windows 10/11, PowerShell 5.1 or 7.x. Must run elevated. Pure ASCII script.
@@ -32,6 +33,7 @@ param(
     [switch]$SetSystemProxy,
     [switch]$ClearSystemProxy,
     [switch]$SyncNodeOnly,
+    [switch]$SyncCandidateNodes,
     [switch]$ForceCommit,
     [ValidateSet('', 'On', 'Off')][string]$TemporaryIpv6 = ''
 )
@@ -72,6 +74,14 @@ if (-not (Test-Path -LiteralPath $libCommon)) {
 }
 . $libCommon
 
+$libBrowserApply = Get-PolicyScriptPath 'lib-browser-policy.ps1'
+if (-not (Test-Path -LiteralPath $libBrowserApply)) {
+    Write-Host ('[!] lib-browser-policy.ps1 not found: ' + $libBrowserApply) -ForegroundColor Red
+    Write-Host '    refusing to write Chrome/Edge policies without the shared policy names.' -ForegroundColor Red
+    exit 1
+}
+. $libBrowserApply
+
 function Write-Step([string]$msg) { Write-Host ('[+] ' + $msg) -ForegroundColor Cyan }
 function Write-Ok([string]$msg)   { Write-Host ('    [OK] ' + $msg) -ForegroundColor Green }
 function Write-Note([string]$msg) { Write-Host ('    [i]  ' + $msg) -ForegroundColor DarkGray }
@@ -94,27 +104,26 @@ function Invoke-GuardChild {
     }
 }
 
-# ------------------------------------------------------------------ SetSystemProxy action
-if ($SetSystemProxy) {
-    Write-Step 'configuring Windows WinINET system proxy to 127.0.0.1:10809 (standard Xray mode)'
-    $configured = 0
+function Resolve-GuardV2rayNRootPath {
+    param([string]$Current = '')
+    if ($Current -and (Test-Path -LiteralPath (Join-Path $Current 'guiConfigs\guiNConfig.json'))) { return $Current }
+    if ($env:V2RAYN_ROOT -and (Test-Path -LiteralPath (Join-Path $env:V2RAYN_ROOT 'guiConfigs\guiNConfig.json'))) { return $env:V2RAYN_ROOT }
+    foreach ($cand in @('D:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'D:\v2rayN-windows-64-desktop', 'C:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'D:\v2rayN-windows-64', 'C:\v2rayN-windows-64', 'D:\v2rayN', 'C:\v2rayN', (Join-Path $env:LOCALAPPDATA 'v2rayN'), 'C:\Program Files\v2rayN')) {
+        if ($cand -and (Test-Path -LiteralPath (Join-Path $cand 'guiConfigs\guiNConfig.json'))) { return $cand }
+    }
     try {
-        $hkcuKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-        if (Test-Path -LiteralPath $hkcuKey) {
-            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyEnable' -Value 1 -Type DWord
-            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyServer' -Value '127.0.0.1:10809' -Type String
-            $configured++
+        $vp = [System.Diagnostics.Process]::GetProcessesByName('v2rayN')
+        if ($vp.Length -gt 0 -and $vp[0].MainModule.FileName) {
+            $vd = Split-Path -Parent $vp[0].MainModule.FileName
+            if ($vd -and (Test-Path -LiteralPath (Join-Path $vd 'guiConfigs\guiNConfig.json'))) { return $vd }
         }
-        foreach ($hive in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
-            if ($hive.PSChildName -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$') { continue }
-            $ik = 'Registry::HKEY_USERS\' + $hive.PSChildName + '\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-            if (Test-Path -LiteralPath $ik) {
-                Set-ItemProperty -LiteralPath $ik -Name 'ProxyEnable' -Value 1 -Type DWord -ErrorAction SilentlyContinue
-                Set-ItemProperty -LiteralPath $ik -Name 'ProxyServer' -Value '127.0.0.1:10809' -Type String -ErrorAction SilentlyContinue
-                $configured++
-            }
-        }
-        $winInetDef = @'
+    }
+    catch { }
+    return $Current
+}
+
+function Invoke-GuardWinInetNotify {
+    $winInetDef = @'
 using System;
 using System.Runtime.InteropServices;
 public static class AiGuardWinInet {
@@ -126,45 +135,78 @@ public static class AiGuardWinInet {
     }
 }
 '@
-        if (-not ('AiGuardWinInet' -as [type])) {
-            Add-Type -TypeDefinition $winInetDef -ErrorAction SilentlyContinue | Out-Null
-        }
+    if (-not ('AiGuardWinInet' -as [type])) {
+        Add-Type -TypeDefinition $winInetDef -ErrorAction SilentlyContinue | Out-Null
+    }
+    if ('AiGuardWinInet' -as [type]) {
         [AiGuardWinInet]::NotifyProxyChanged()
-        if (-not $V2rayNRoot) {
-            foreach ($cand in @('D:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'D:\v2rayN-windows-64-desktop', 'C:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'D:\v2rayN-windows-64', 'C:\v2rayN-windows-64', 'D:\v2rayN', 'C:\v2rayN', (Join-Path $env:LOCALAPPDATA 'v2rayN'), 'C:\Program Files\v2rayN')) {
-                if ($cand -and (Test-Path -LiteralPath (Join-Path $cand 'guiConfigs\guiNConfig.json'))) { $V2rayNRoot = $cand; break }
-            }
-        }
-        if ($V2rayNRoot -and (Test-Path -LiteralPath (Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json'))) {
-            try {
-                $guiCfgFile = Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json'
-                $guiCfg = Get-Content -LiteralPath $guiCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($guiCfg.SystemProxyItem) {
-                    $guiCfg.SystemProxyItem.SysProxyType = 1
-                    $guiCfg | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $guiCfgFile -Encoding UTF8
-                    Write-Ok ('updated v2rayN config: SystemProxyItem.SysProxyType = 1 (Auto Config)')
-                }
-            } catch { }
-        }
     }
-    catch {
-        Write-Warn ('WinINET update notice: ' + $_.Exception.Message)
-    }
-    Write-Ok ('system proxy set to 127.0.0.1:10809 (updated hives=' + $configured + ')')
-    exit 0
 }
 
-# ------------------------------------------------------------------ ClearSystemProxy fast action
-if ($ClearSystemProxy) {
-    Write-Step 'turning off Windows WinINET system proxy (pure TUN single-switch mode)'
-    $cleared = 0
+function Test-GuardLocalProxyReady {
+    param([int]$Port = 10808)
+    foreach ($pn in @('xray', 'sing-box', 'mihomo', 'mihomo-windows-amd64-v1', 'v2rayN')) {
+        if ([System.Diagnostics.Process]::GetProcessesByName($pn).Length -gt 0) { return $true }
+    }
+    $client = New-Object System.Net.Sockets.TcpClient
     try {
+        $iar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne(150)) { return $false }
+        $client.EndConnect($iar)
+        return $true
+    }
+    catch { return $false }
+    finally { try { $client.Close() } catch { } }
+}
+
+function Set-GuardSystemProxyState {
+    param(
+        [Parameter(Mandatory = $true)][bool]$Enable,
+        [string]$V2Root = '',
+        [switch]$OnlyEnableWinInetIfCoreReady
+    )
+
+    $resolvedV2 = Resolve-GuardV2rayNRootPath -Current $V2Root
+    $proxyPort = Get-GuardV2rayNLocalProxyPort -V2rayNRoot $resolvedV2
+    $proxyServer = '127.0.0.1:' + $proxyPort
+    $proxyOverride = Get-GuardV2rayNProxyOverride -V2rayNRoot $resolvedV2
+    $updatedHives = 0
+    $winInetApplied = $false
+    $v2Updated = $false
+
+    $shouldEnableWinInet = $Enable
+    if ($Enable -and $OnlyEnableWinInetIfCoreReady -and -not (Test-GuardLocalProxyReady -Port $proxyPort)) {
+        $shouldEnableWinInet = $false
+    }
+
+    if ($shouldEnableWinInet) {
+        $hkcuKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+        if (Test-Path -LiteralPath $hkcuKey) {
+            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyEnable' -Value 1 -Type DWord
+            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyServer' -Value $proxyServer -Type String
+            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyOverride' -Value $proxyOverride -Type String
+            $updatedHives++
+        }
+        foreach ($hive in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
+            if ($hive.PSChildName -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$') { continue }
+            $ik = 'Registry::HKEY_USERS\' + $hive.PSChildName + '\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+            if (Test-Path -LiteralPath $ik) {
+                Set-ItemProperty -LiteralPath $ik -Name 'ProxyEnable' -Value 1 -Type DWord -ErrorAction SilentlyContinue
+                Set-ItemProperty -LiteralPath $ik -Name 'ProxyServer' -Value $proxyServer -Type String -ErrorAction SilentlyContinue
+                Set-ItemProperty -LiteralPath $ik -Name 'ProxyOverride' -Value $proxyOverride -Type String -ErrorAction SilentlyContinue
+                $updatedHives++
+            }
+        }
+        Invoke-GuardWinInetNotify
+        $winInetApplied = $true
+    }
+    elseif (-not $Enable) {
         $hkcuKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
         if (Test-Path -LiteralPath $hkcuKey) {
             $cur = Get-ItemProperty -LiteralPath $hkcuKey -ErrorAction SilentlyContinue
             if ($cur -and $cur.ProxyEnable -ne 0) {
                 Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyEnable' -Value 0 -Type DWord
-                $cleared++
+                $updatedHives++
             }
         }
         foreach ($hive in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
@@ -173,47 +215,105 @@ if ($ClearSystemProxy) {
             $ie = Get-ItemProperty -LiteralPath $ik -ErrorAction SilentlyContinue
             if ($ie -and $ie.ProxyEnable -ne 0) {
                 Set-ItemProperty -LiteralPath $ik -Name 'ProxyEnable' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-                $cleared++
+                $updatedHives++
             }
         }
-        $winInetDef = @'
-using System;
-using System.Runtime.InteropServices;
-public static class AiGuardWinInet {
-    [DllImport("wininet.dll", SetLastError = true)]
-    public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
-    public static void NotifyProxyChanged() {
-        InternetSetOption(IntPtr.Zero, 39, IntPtr.Zero, 0); // INTERNET_OPTION_SETTINGS_CHANGED
-        InternetSetOption(IntPtr.Zero, 37, IntPtr.Zero, 0); // INTERNET_OPTION_REFRESH
+        Invoke-GuardWinInetNotify
+        $winInetApplied = $true
+    }
+
+    $targetSysProxyType = if ($Enable) { 1 } else { 0 }
+    if ($resolvedV2 -and (Test-Path -LiteralPath (Join-Path $resolvedV2 'guiConfigs\guiNConfig.json'))) {
+        try {
+            $guiCfgFile = Join-Path $resolvedV2 'guiConfigs\guiNConfig.json'
+            $guiCfg = Get-Content -LiteralPath $guiCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($guiCfg.SystemProxyItem -and $guiCfg.SystemProxyItem.SysProxyType -ne $targetSysProxyType) {
+                $guiCfg.SystemProxyItem.SysProxyType = $targetSysProxyType
+                $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+                [System.IO.File]::WriteAllText($guiCfgFile, ($guiCfg | ConvertTo-Json -Depth 10) + [Environment]::NewLine, $utf8NoBom)
+                $v2Updated = $true
+            }
+        }
+        catch { }
+    }
+
+    return [pscustomobject]@{
+        ProxyServer    = $proxyServer
+        ProxyPort      = $proxyPort
+        UpdatedHives   = $updatedHives
+        WinInetApplied = $winInetApplied
+        V2rayNUpdated  = $v2Updated
+        SysProxyType   = $targetSysProxyType
     }
 }
-'@
-        if (-not ('AiGuardWinInet' -as [type])) {
-            Add-Type -TypeDefinition $winInetDef -ErrorAction SilentlyContinue | Out-Null
+
+function Update-GuardPolicyAutoSystemProxyFlag {
+    param([string]$RootDir, [bool]$Value)
+    $flagLock = $null
+    try {
+        $pf = Join-Path (Join-Path $RootDir 'backup') 'guard-policy.json'
+        if (-not (Test-Path -LiteralPath $pf)) { return }
+        if (Get-Command Enter-GuardWriteLock -ErrorAction SilentlyContinue) {
+            $flagLock = Enter-GuardWriteLock -TimeoutMs 30000
         }
-        [AiGuardWinInet]::NotifyProxyChanged()
-        # Also synchronize v2rayN guiNConfig.json if present
-        if (-not $V2rayNRoot) {
-            foreach ($cand in @('D:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'D:\v2rayN-windows-64-desktop', 'C:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'D:\v2rayN-windows-64', 'C:\v2rayN-windows-64', 'D:\v2rayN', 'C:\v2rayN', (Join-Path $env:LOCALAPPDATA 'v2rayN'), 'C:\Program Files\v2rayN')) {
-                if ($cand -and (Test-Path -LiteralPath (Join-Path $cand 'guiConfigs\guiNConfig.json'))) { $V2rayNRoot = $cand; break }
-            }
+        $raw = [System.IO.File]::ReadAllText($pf, [System.Text.Encoding]::UTF8)
+        $obj = $raw | ConvertFrom-Json
+        if (-not $obj) { return }
+        $obj | Add-Member -NotePropertyName 'AutoSystemProxy' -NotePropertyValue $Value -Force
+        $obj | Add-Member -NotePropertyName 'UpdatedAt' -NotePropertyValue (Get-Date).ToString('o') -Force
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        $tmp = $pf + '.tmp.' + $PID
+        [System.IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Depth 6) + [Environment]::NewLine, $utf8NoBom)
+        Move-Item -LiteralPath $tmp -Destination $pf -Force
+        $lg = Join-Path (Join-Path $RootDir 'backup') 'guard-policy.last-good.json'
+        if (Test-Path -LiteralPath $lg) {
+            Save-GuardPolicyLastGood -PolicyPath $pf -LastGoodPath $lg
         }
-        if ($V2rayNRoot -and (Test-Path -LiteralPath (Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json'))) {
-            try {
-                $guiCfgFile = Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json'
-                $guiCfg = Get-Content -LiteralPath $guiCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($guiCfg.SystemProxyItem -and $guiCfg.SystemProxyItem.SysProxyType -ne 0) {
-                    $guiCfg.SystemProxyItem.SysProxyType = 0
-                    $guiCfg | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $guiCfgFile -Encoding UTF8
-                    Write-Ok ('updated v2rayN config: SystemProxyItem.SysProxyType = 0 (Clear)')
-                }
-            } catch { }
+    }
+    catch { }
+    finally {
+        if ($flagLock -and (Get-Command Exit-GuardWriteLock -ErrorAction SilentlyContinue)) {
+            Exit-GuardWriteLock -Handle $flagLock
         }
+    }
+}
+
+# ------------------------------------------------------------------ SetSystemProxy action
+if ($SetSystemProxy) {
+    Write-Step 'configuring Windows WinINET system proxy (auto system proxy mode)'
+    $res = $null
+    try {
+        $res = Set-GuardSystemProxyState -Enable $true -V2Root $V2rayNRoot
+        if ($res.V2rayNUpdated) {
+            Write-Ok 'updated v2rayN config: SystemProxyItem.SysProxyType = 1 (Auto Config)'
+        }
+        Update-GuardPolicyAutoSystemProxyFlag -RootDir $Root -Value $true
+    }
+    catch {
+        Write-Warn ('WinINET update notice: ' + $_.Exception.Message)
+    }
+    $srvLabel = if ($res) { $res.ProxyServer } else { '127.0.0.1:10808' }
+    $hivesLabel = if ($res) { $res.UpdatedHives } else { 0 }
+    Write-Ok ('system proxy set to ' + $srvLabel + ' (updated hives=' + $hivesLabel + ')')
+    exit 0
+}
+
+# ------------------------------------------------------------------ ClearSystemProxy fast action
+if ($ClearSystemProxy) {
+    Write-Step 'turning off Windows WinINET system proxy (manual override)'
+    $res = $null
+    try {
+        $res = Set-GuardSystemProxyState -Enable $false -V2Root $V2rayNRoot
+        if ($res.V2rayNUpdated) {
+            Write-Ok 'updated v2rayN config: SystemProxyItem.SysProxyType = 0 (Clear)'
+        }
+        Update-GuardPolicyAutoSystemProxyFlag -RootDir $Root -Value $false
     }
     catch {
         Write-Warn ('WinINET refresh notice: ' + $_.Exception.Message)
     }
-    Write-Ok ('system proxy disabled (updated hives=' + $cleared + ')')
+    $hivesLabel = if ($res) { $res.UpdatedHives } else { 0 }
+    Write-Ok ('system proxy disabled (updated hives=' + $hivesLabel + ')')
     Write-Note 'Notice: If v2rayN is running, please also verify that the bottom proxy dropdown in v2rayN is set to [Clear system proxy] (tray icon turns gray).'
     exit 0
 }
@@ -246,6 +346,7 @@ $policyDefaults = [ordered]@{
     PreferIpv4Prefix     = $true
     ZeroResidentMonitor  = $true
     AutoNodeSync         = $true
+    AutoSystemProxy      = $true
     AutoHealStaleProxy   = $true
     DomesticNtp          = $true
     HardenInstallAcl     = $true
@@ -257,7 +358,7 @@ $applyErrors = New-Object System.Collections.Generic.List[string]
 $pendingRollbackCancel = $false
 $lastGoodPolicyPath = Join-Path $BackupDir 'guard-policy.last-good.json'
 $canonicalPolicyPath = Join-Path $BackupDir 'guard-policy.json'
-$applyWriteLock = Enter-GuardWriteLock -TimeoutMs 30000
+$applyWriteLock = Enter-GuardWriteLock -TimeoutMs 120000
 $txResult = $null
 try {
 $txResult = Invoke-GuardPolicyTransaction -CanonicalPolicyPath $canonicalPolicyPath -PendingPolicyPath $PolicyPath -LastGoodPolicyPath $lastGoodPolicyPath -ApplyAction {
@@ -328,10 +429,29 @@ if (-not $psExe -or -not (Test-Path -LiteralPath $psExe)) {
 if ($applyExitCode -eq 0 -and $SyncNodeOnly) {
     $txState.SystemChangesStarted = $true
     Write-Step 'forcing immediate proxy node & port sync'
-    & $psExe -NoProfile -ExecutionPolicy Bypass -File (Get-PolicyScriptPath '10-sync-node-rule.ps1') -Root $Root -V2rayNRoot $V2rayNRoot
-    $applyExitCode = $LASTEXITCODE
-    if ($applyExitCode -eq 0) {
-        $applyExitCode = -1
+    try {
+        $global:LASTEXITCODE = 0
+        & (Get-PolicyScriptPath '10-sync-node-rule.ps1') -Root $Root -V2rayNRoot $V2rayNRoot
+        $syncRc = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        $applyExitCode = if ($syncRc -eq 0) { -1 } else { $syncRc }
+    }
+    catch {
+        Write-Err ('proxy node sync failed: ' + $_.Exception.Message)
+        $applyExitCode = 1
+    }
+}
+
+if ($applyExitCode -eq 0 -and $SyncCandidateNodes) {
+    Write-Step 'scanning v2rayN database and refreshing candidate node whitelist'
+    try {
+        $global:LASTEXITCODE = 0
+        & (Get-PolicyScriptPath '10-sync-node-rule.ps1') -Root $Root -V2rayNRoot $V2rayNRoot -IncludeAllNodes
+        $syncRc = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        $applyExitCode = if ($syncRc -eq 0) { -1 } else { $syncRc }
+    }
+    catch {
+        Write-Err ('candidate node refresh failed: ' + $_.Exception.Message)
+        $applyExitCode = 1
     }
 }
 
@@ -475,7 +595,7 @@ $hasFwBaseline  = [bool]($baselineObj -and $baselineObj.Firewall -and (Test-Path
 $isFreshInstall = (-not $hasDnsBaseline) -or (-not $hasFwBaseline)
 
 Write-Host ''
-Write-Host ('=== AI-Net-Guard v5.9.10 Policy Engine (' + $(if ($isFreshInstall) { 'Initial Deployment' } else { 'Incremental Update' }) + ') ===') -ForegroundColor Cyan
+Write-Host ('=== AI-Net-Guard v5.10.0 Policy Engine (' + $(if ($isFreshInstall) { 'Initial Deployment' } else { 'Incremental Update' }) + ') ===') -ForegroundColor Cyan
 Write-Note ('Root=' + $Root + '  V2rayNRoot=' + $V2rayNRoot + '  Preset=' + $policy.Preset)
 
 if (-not $isFreshInstall) {
@@ -614,11 +734,20 @@ else {
     # -------------------------------------------------------------- Incremental Update on Existing Deployment
     $txState.SystemChangesStarted = $true
     $dnsBackup = Get-BaselineDnsObject
+    $applyFwCache = if (Get-Command New-GuardFwReadCache -ErrorAction SilentlyContinue) { New-GuardFwReadCache -Prefix 'AI-Guard-' } else { $null }
+    $useApplyCom = [bool]($applyFwCache -and $applyFwCache.ComReady)
+    $physAdaptersCached = @(Get-PhysicalAdaptersAll)
+    $physAliasCached = @($physAdaptersCached | Select-Object -ExpandProperty Name)
 
     # Ensure core firewall rules exist; if missing, repair them via 02-killswitch.ps1 -Force -SkipRollbackTask
     $coreMissing = $false
     foreach ($coreRn in @('AI-Guard-Allow-TUN', 'AI-Guard-Allow-Node-TCP', 'AI-Guard-Allow-DoH-Ali', 'AI-Guard-Allow-DHCP')) {
-        if (-not (Get-NetFirewallRule -DisplayName $coreRn -ErrorAction SilentlyContinue)) { $coreMissing = $true; break }
+        if ($useApplyCom) {
+            if (-not (Get-GuardFwComRule -Cache $applyFwCache -DisplayName $coreRn)) { $coreMissing = $true; break }
+        }
+        else {
+            if (-not (Get-NetFirewallRule -DisplayName $coreRn -ErrorAction SilentlyContinue)) { $coreMissing = $true; break }
+        }
     }
     if ($coreMissing) {
         Write-Step 'recreating missing core firewall rules'
@@ -636,14 +765,30 @@ else {
         if (-not $policy.DisablePhysicalIpv6)  { $ksArgs += '-SkipIpv6Block' }
         if (-not $policy.QuarantineRogueAllow) { $ksArgs += '-KeepExistingAllowRules' }
         & $psExe @ksArgs
-        if ($LASTEXITCODE -ne 0) { throw ('02-killswitch.ps1 repair exited with code ' + $LASTEXITCODE) }
+        if (Get-Command New-GuardFwReadCache -ErrorAction SilentlyContinue) {
+            $applyFwCache = New-GuardFwReadCache -Prefix 'AI-Guard-'
+            $useApplyCom = [bool]($applyFwCache -and $applyFwCache.ComReady)
+        }
     }
 
-    Set-NetFirewallProfile -Profile Domain, Private, Public -DefaultOutboundAction Block -Enabled True
+    $needProfileFix = $true
+    if ($useApplyCom -and $applyFwCache.FwPolicy) {
+        try {
+            $fp = $applyFwCache.FwPolicy
+            if ($fp.FirewallEnabled(1) -and $fp.FirewallEnabled(2) -and $fp.FirewallEnabled(4) -and
+                [int]$fp.DefaultOutboundAction(1) -eq 0 -and [int]$fp.DefaultOutboundAction(2) -eq 0 -and [int]$fp.DefaultOutboundAction(4) -eq 0) {
+                $needProfileFix = $false
+            }
+        }
+        catch { $needProfileFix = $true }
+    }
+    if ($needProfileFix) {
+        Set-NetFirewallProfile -Profile Domain, Private, Public -DefaultOutboundAction Block -Enabled True
+    }
 
     # Ensure AI-Guard-Allow-TUN(-Alt) only allows TUN IPs/subnets (prevents physical-IP bound sockets bypassing WFP)
     try {
-        $physIpList = @(Get-NetIPAddress -InterfaceAlias @(Get-PhysicalAdaptersAll | Select-Object -ExpandProperty Name) -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        $physIpList = @(Get-NetIPAddress -InterfaceAlias $physAliasCached -AddressFamily IPv4 -ErrorAction SilentlyContinue |
             Where-Object { $_.IPAddress -and $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
             Select-Object -ExpandProperty IPAddress -Unique)
         $tunAdaptersAll = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { ($knownTuns -contains $_.Name) -or $_.InterfaceDescription -match '(?i)Wintun|sing-tun|Mihomo' })
@@ -671,24 +816,34 @@ else {
         $tunScope += @('fc00::/7', 'fe80::/10')
         $tunScope = @($tunScope | Select-Object -Unique)
         foreach ($trName in @('AI-Guard-Allow-TUN', 'AI-Guard-Allow-TUN-Alt')) {
-            $trObj = Get-NetFirewallRule -Name $trName -ErrorAction SilentlyContinue
+            $trCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName $trName } else { $null }
+            if ($useApplyCom -and (-not $trCom)) { continue }
+            if ($useApplyCom -and $trCom -and $tunScope.Count -gt 0 -and (Test-GuardFwComRuleMatch -ComRule $trCom -Enabled $true -Action 1 -Direction 2 -Protocol 256 -LocalAddress $tunScope)) {
+                continue
+            }
+            $trObj = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name $trName } else { Get-NetFirewallRule -Name $trName -ErrorAction SilentlyContinue }
             if ($trObj -and $tunScope.Count -gt 0) {
                 Set-NetFirewallRule -InputObject $trObj -LocalAddress $tunScope -ErrorAction SilentlyContinue
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName $trName }
             }
         }
         $tunNamesActive = @($tunAdaptersAll | Select-Object -ExpandProperty Name -Unique)
-        $physAliasForTunBlk = @(Get-PhysicalAdaptersAll | Select-Object -ExpandProperty Name)
+        $physAliasForTunBlk = $physAliasCached
         $physCidrsForTunBlk = @(Get-PhysicalEgressCidrsPolicy -PhysicalAlias $physAliasForTunBlk -TunAlias $tunNamesActive)
         if ($physCidrsForTunBlk.Count -eq 0) { $physCidrsForTunBlk = $physIpList }
         if ($tunNamesActive.Count -gt 0 -and $physCidrsForTunBlk.Count -gt 0) {
-            $blkPhysTun = Get-NetFirewallRule -Name 'AI-Guard-Block-PhysicalIP-On-TUN' -ErrorAction SilentlyContinue
-            if ($blkPhysTun) {
-                Set-NetFirewallRule -InputObject $blkPhysTun -InterfaceAlias $tunNamesActive -LocalAddress $physCidrsForTunBlk -Enabled True -ErrorAction SilentlyContinue
-            }
-            else {
-                New-NetFirewallRule -Name 'AI-Guard-Block-PhysicalIP-On-TUN' -DisplayName 'AI-Guard-Block-PhysicalIP-On-TUN' `
-                    -Direction Outbound -Action Block -InterfaceAlias $tunNamesActive -LocalAddress $physCidrsForTunBlk -Protocol Any -Profile Any -Enabled True `
-                    -Description 'Explicitly block sockets bound to physical NIC subnets from matching Xray TUN soft-permit on TUN interface.' | Out-Null
+            $blkPhysCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Block-PhysicalIP-On-TUN' } else { $null }
+            if (-not ($useApplyCom -and $blkPhysCom -and (Test-GuardFwComRuleMatch -ComRule $blkPhysCom -Enabled $true -Action 0 -Direction 2 -Protocol 256 -LocalAddress $physCidrsForTunBlk -InterfaceAlias $tunNamesActive))) {
+                $blkPhysTun = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Block-PhysicalIP-On-TUN' } else { Get-NetFirewallRule -Name 'AI-Guard-Block-PhysicalIP-On-TUN' -ErrorAction SilentlyContinue }
+                if ($blkPhysTun) {
+                    Set-NetFirewallRule -InputObject $blkPhysTun -InterfaceAlias $tunNamesActive -LocalAddress $physCidrsForTunBlk -Enabled True -ErrorAction SilentlyContinue
+                }
+                else {
+                    New-NetFirewallRule -Name 'AI-Guard-Block-PhysicalIP-On-TUN' -DisplayName 'AI-Guard-Block-PhysicalIP-On-TUN' `
+                        -Direction Outbound -Action Block -InterfaceAlias $tunNamesActive -LocalAddress $physCidrsForTunBlk -Protocol Any -Profile Any -Enabled True `
+                        -Description 'Explicitly block sockets bound to physical NIC subnets from matching Xray TUN soft-permit on TUN interface.' | Out-Null
+                }
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Block-PhysicalIP-On-TUN' }
             }
         }
     }
@@ -699,60 +854,90 @@ else {
 
     # 1a. AllowCnDirect
     if ($policy.AllowCnDirect) {
-        @(Get-NetFirewallRule -DisplayName 'AI-Guard-Block-DNS-*' -ErrorAction SilentlyContinue) +
-        @(Get-NetFirewallRule -DisplayName 'AI-Guard-Block-DoT' -ErrorAction SilentlyContinue) |
-            Where-Object { $_ } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-        $cnRule = Get-NetFirewallRule -Name 'AI-Guard-Allow-CN' -ErrorAction SilentlyContinue
-        if ($cnRule -and $cnRule.Enabled -ne 'True') {
-            Enable-NetFirewallRule -Name 'AI-Guard-Allow-CN' -ErrorAction SilentlyContinue
+        $hasLegacyDnsBlk = $true
+        if ($useApplyCom) {
+            $hasLegacyDnsBlk = (@($applyFwCache.ComRules.Keys | Where-Object { ($_ -like 'AI-Guard-Block-DNS-*') -or ($_ -eq 'AI-Guard-Block-DoT') }).Count -gt 0)
+        }
+        if ($hasLegacyDnsBlk) {
+            @(Get-NetFirewallRule -DisplayName 'AI-Guard-Block-DNS-*' -ErrorAction SilentlyContinue) +
+            @(Get-NetFirewallRule -DisplayName 'AI-Guard-Block-DoT' -ErrorAction SilentlyContinue) |
+                Where-Object { $_ } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        }
+        $cnCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-CN' } else { $null }
+        if (-not ($useApplyCom -and $cnCom -and [bool]$cnCom.Enabled)) {
+            $cnRule = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Allow-CN' } else { Get-NetFirewallRule -Name 'AI-Guard-Allow-CN' -ErrorAction SilentlyContinue }
+            if ($cnRule -and $cnRule.Enabled -ne 'True') {
+                Enable-NetFirewallRule -InputObject $cnRule -ErrorAction SilentlyContinue
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-CN' }
+            }
         }
         Write-Ok 'AllowCnDirect = ON (mainland-China direct allowlist active)'
     }
     else {
-        $cnRule = Get-NetFirewallRule -Name 'AI-Guard-Allow-CN' -ErrorAction SilentlyContinue
-        if ($cnRule -and $cnRule.Enabled -eq 'True') {
-            Disable-NetFirewallRule -Name 'AI-Guard-Allow-CN' -ErrorAction SilentlyContinue
+        $cnCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-CN' } else { $null }
+        if ((-not $useApplyCom) -or ($cnCom -and [bool]$cnCom.Enabled)) {
+            $cnRule = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Allow-CN' } else { Get-NetFirewallRule -Name 'AI-Guard-Allow-CN' -ErrorAction SilentlyContinue }
+            if ($cnRule -and $cnRule.Enabled -eq 'True') {
+                Disable-NetFirewallRule -InputObject $cnRule -ErrorAction SilentlyContinue
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-CN' }
+            }
         }
         Write-Ok 'AllowCnDirect = OFF (strict global fail-closed lock active)'
     }
 
     # 1b. AllowLan
-    $lanRule = Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-LAN' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $lanCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-LAN' } else { $null }
     if ($policy.AllowLan) {
-        if (-not $lanRule) {
-            New-NetFirewallRule -Name 'AI-Guard-Allow-LAN' -DisplayName 'AI-Guard-Allow-LAN' `
-                -Direction Outbound -Action Allow -RemoteAddress @('LocalSubnet', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16') -Profile Any -Enabled True `
-                -Description 'Local subnet and private LAN subnets (RFC1918).' | Out-Null
-        }
-        elseif ($lanRule.Enabled -ne 'True') {
-            Enable-NetFirewallRule -InputObject $lanRule -ErrorAction SilentlyContinue
+        if (-not ($useApplyCom -and $lanCom -and [bool]$lanCom.Enabled)) {
+            $lanRule = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Allow-LAN' } else { Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-LAN' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if (-not $lanRule) {
+                New-NetFirewallRule -Name 'AI-Guard-Allow-LAN' -DisplayName 'AI-Guard-Allow-LAN' `
+                    -Direction Outbound -Action Allow -RemoteAddress @('LocalSubnet', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16') -Profile Any -Enabled True `
+                    -Description 'Local subnet and private LAN subnets (RFC1918).' | Out-Null
+            }
+            elseif ($lanRule.Enabled -ne 'True') {
+                Enable-NetFirewallRule -InputObject $lanRule -ErrorAction SilentlyContinue
+            }
+            if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-LAN' }
         }
         Write-Ok 'AllowLan = ON (LocalSubnet access enabled)'
     }
     else {
-        if ($lanRule -and $lanRule.Enabled -eq 'True') {
-            Disable-NetFirewallRule -InputObject $lanRule -ErrorAction SilentlyContinue
+        if ((-not $useApplyCom) -or ($lanCom -and [bool]$lanCom.Enabled)) {
+            $lanRule = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Allow-LAN' } else { Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-LAN' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if ($lanRule -and $lanRule.Enabled -eq 'True') {
+                Disable-NetFirewallRule -InputObject $lanRule -ErrorAction SilentlyContinue
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-LAN' }
+            }
         }
         Write-Ok 'AllowLan = OFF (LocalSubnet isolated)'
     }
 
     # 1c. AllowNcsi
-    $ncsiRule = Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-NCSI' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $ncsiCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-NCSI' } else { $null }
     if ($policy.AllowNcsi) {
-        if (-not $ncsiRule) {
-            New-NetFirewallRule -Name 'AI-Guard-Allow-NCSI' -DisplayName 'AI-Guard-Allow-NCSI' `
-                -Direction Outbound -Action Allow -Protocol TCP -RemoteAddress '13.107.4.52' -RemotePort @('80') `
-                -Profile Any -Enabled True `
-                -Description 'Windows NCSI connecttest.txt HTTP-80 probe (prevents false No-Internet globe when TUN is off).' | Out-Null
-        }
-        elseif ($ncsiRule.Enabled -ne 'True') {
-            Enable-NetFirewallRule -InputObject $ncsiRule -ErrorAction SilentlyContinue
+        if (-not ($useApplyCom -and $ncsiCom -and [bool]$ncsiCom.Enabled)) {
+            $ncsiRule = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Allow-NCSI' } else { Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-NCSI' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if (-not $ncsiRule) {
+                New-NetFirewallRule -Name 'AI-Guard-Allow-NCSI' -DisplayName 'AI-Guard-Allow-NCSI' `
+                    -Direction Outbound -Action Allow -Protocol TCP -RemoteAddress '13.107.4.52' -RemotePort @('80') `
+                    -Profile Any -Enabled True `
+                    -Description 'Windows NCSI connecttest.txt HTTP-80 probe (prevents false No-Internet globe when TUN is off).' | Out-Null
+            }
+            elseif ($ncsiRule.Enabled -ne 'True') {
+                Enable-NetFirewallRule -InputObject $ncsiRule -ErrorAction SilentlyContinue
+            }
+            if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-NCSI' }
         }
         Write-Ok 'AllowNcsi = ON (Windows connectivity indicator probe allowed)'
     }
     else {
-        if ($ncsiRule -and $ncsiRule.Enabled -eq 'True') {
-            Disable-NetFirewallRule -InputObject $ncsiRule -ErrorAction SilentlyContinue
+        if ((-not $useApplyCom) -or ($ncsiCom -and [bool]$ncsiCom.Enabled)) {
+            $ncsiRule = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Allow-NCSI' } else { Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-NCSI' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if ($ncsiRule -and $ncsiRule.Enabled -eq 'True') {
+                Disable-NetFirewallRule -InputObject $ncsiRule -ErrorAction SilentlyContinue
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-NCSI' }
+            }
         }
         Write-Ok 'AllowNcsi = OFF (NCSI probe blocked)'
     }
@@ -830,6 +1015,10 @@ else {
             New-ItemProperty -Path $ePolKey -Name 'DnsOverHttpsMode' -Value 'off' -PropertyType String -Force | Out-Null
             Write-Ok 'BrowserDoh = OFF (Chrome & Edge DnsOverHttpsMode=off; DNS routed via TUN)'
         } catch { }
+        try {
+            $cpApplied = @(Set-GuardChromePrivacyPolicy -Root $Root)
+            Write-Ok ('ChromePrivacy = ON (NetworkPredictionOptions=2, BuiltInDnsClientEnabled=0' + $(if ($cpApplied.Count -gt 0) { ', updated=' + ($cpApplied -join ',') } else { '' }) + ')')
+        } catch { }
     }
     else {
         try {
@@ -850,7 +1039,11 @@ else {
                 }
             }
         } catch { }
-        Write-Ok 'BrowserDoh = RESTORED (Chrome & Edge built-in DoH restored)'
+        try {
+            $rbCp = Remove-GuardChromePrivacyPolicy -Root $Root -BackupObject $dnsBackup
+            foreach ($rcp in @($rbCp.Changed)) { Write-Note ('ChromePrivacy restore: ' + $rcp) }
+        } catch { }
+        Write-Ok 'BrowserDoh & ChromePrivacy = RESTORED (Chrome & Edge built-in DoH/prefetch/async-DNS restored)'
     }
 
     # 2b. DisableSmhnr & DisableLlmnrNetbios (guard New-Item with Test-Path!)
@@ -938,53 +1131,67 @@ else {
 
     # 2c. BlockWebRtcLeak (physical NIC STUN/TURN firewall rules + LocalIP subnet rules + 15-webrtc-browser-shield + Chrome/Edge policy)
     $wrtcPorts = @(Get-StunGuardPortStrings)
-    $cPolKey = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
-    $ePolKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
     $shieldScript = Get-PolicyScriptPath '15-webrtc-browser-shield.ps1'
-    $ruleWrtcUdp = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-UDP' -ErrorAction SilentlyContinue
-    $ruleWrtcTcp = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-TCP' -ErrorAction SilentlyContinue
-    $ruleWrtcLocalUdp = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-UDP' -ErrorAction SilentlyContinue
-    $ruleWrtcLocalTcp = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-TCP' -ErrorAction SilentlyContinue
+    $wrtcUdpCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-UDP' } else { $null }
+    $wrtcTcpCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-TCP' } else { $null }
+    $wrtcLocUdpCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-UDP' } else { $null }
+    $wrtcLocTcpCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-TCP' } else { $null }
     if ($policy.BlockWebRtcLeak) {
-        $physAliasList = @(Get-PhysicalAdaptersAll | Select-Object -ExpandProperty Name)
+        $physAliasList = $physAliasCached
         if ($physAliasList.Count -gt 0) {
-            if ($ruleWrtcUdp) {
-                Set-NetFirewallRule -InputObject $ruleWrtcUdp -InterfaceAlias $physAliasList -Enabled True -ErrorAction SilentlyContinue
+            if (-not ($useApplyCom -and $wrtcUdpCom -and (Test-GuardFwComRuleMatch -ComRule $wrtcUdpCom -Enabled $true -Action 0 -Direction 2 -Protocol 17 -RemotePort $wrtcPorts -InterfaceAlias $physAliasList))) {
+                $ruleWrtcUdp = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Block-WebRTC-UDP' } else { Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-UDP' -ErrorAction SilentlyContinue }
+                if ($ruleWrtcUdp) {
+                    Set-NetFirewallRule -InputObject $ruleWrtcUdp -InterfaceAlias $physAliasList -Enabled True -ErrorAction SilentlyContinue
+                }
+                else {
+                    New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-UDP' -DisplayName 'AI-Guard-Block-WebRTC-UDP' `
+                        -Direction Outbound -Action Block -Protocol UDP -RemotePort $wrtcPorts `
+                        -InterfaceAlias $physAliasList -Profile Any -Enabled True `
+                        -Description 'Block WebRTC STUN/TURN outbound UDP on physical NICs (anti-leak for all proxy cores).' | Out-Null
+                }
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-UDP' }
             }
-            else {
-                New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-UDP' -DisplayName 'AI-Guard-Block-WebRTC-UDP' `
-                    -Direction Outbound -Action Block -Protocol UDP -RemotePort $wrtcPorts `
-                    -InterfaceAlias $physAliasList -Profile Any -Enabled True `
-                    -Description 'Block WebRTC STUN/TURN outbound UDP on physical NICs (anti-leak for all proxy cores).' | Out-Null
-            }
-            if ($ruleWrtcTcp) {
-                Set-NetFirewallRule -InputObject $ruleWrtcTcp -InterfaceAlias $physAliasList -Enabled True -ErrorAction SilentlyContinue
-            }
-            else {
-                New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-TCP' -DisplayName 'AI-Guard-Block-WebRTC-TCP' `
-                    -Direction Outbound -Action Block -Protocol TCP -RemotePort $wrtcPorts `
-                    -InterfaceAlias $physAliasList -Profile Any -Enabled True `
-                    -Description 'Block WebRTC STUN/TURN outbound TCP on physical NICs (anti-leak for all proxy cores).' | Out-Null
+            if (-not ($useApplyCom -and $wrtcTcpCom -and (Test-GuardFwComRuleMatch -ComRule $wrtcTcpCom -Enabled $true -Action 0 -Direction 2 -Protocol 6 -RemotePort $wrtcPorts -InterfaceAlias $physAliasList))) {
+                $ruleWrtcTcp = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Block-WebRTC-TCP' } else { Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-TCP' -ErrorAction SilentlyContinue }
+                if ($ruleWrtcTcp) {
+                    Set-NetFirewallRule -InputObject $ruleWrtcTcp -InterfaceAlias $physAliasList -Enabled True -ErrorAction SilentlyContinue
+                }
+                else {
+                    New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-TCP' -DisplayName 'AI-Guard-Block-WebRTC-TCP' `
+                        -Direction Outbound -Action Block -Protocol TCP -RemotePort $wrtcPorts `
+                        -InterfaceAlias $physAliasList -Profile Any -Enabled True `
+                        -Description 'Block WebRTC STUN/TURN outbound TCP on physical NICs (anti-leak for all proxy cores).' | Out-Null
+                }
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-TCP' }
             }
             $physCidrs = @(Get-PhysicalEgressCidrsPolicy -PhysicalAlias $physAliasList -TunAlias $knownTuns)
             if ($physCidrs.Count -gt 0) {
-                if ($ruleWrtcLocalUdp) {
-                    Set-NetFirewallRule -InputObject $ruleWrtcLocalUdp -LocalAddress $physCidrs -Enabled True -ErrorAction SilentlyContinue
+                if (-not ($useApplyCom -and $wrtcLocUdpCom -and (Test-GuardFwComRuleMatch -ComRule $wrtcLocUdpCom -Enabled $true -Action 0 -Direction 2 -Protocol 17 -LocalAddress $physCidrs -RemotePort $wrtcPorts))) {
+                    $ruleWrtcLocalUdp = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Block-WebRTC-LocalIP-UDP' } else { Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-UDP' -ErrorAction SilentlyContinue }
+                    if ($ruleWrtcLocalUdp) {
+                        Set-NetFirewallRule -InputObject $ruleWrtcLocalUdp -LocalAddress $physCidrs -Enabled True -ErrorAction SilentlyContinue
+                    }
+                    else {
+                        New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-UDP' -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-UDP' `
+                            -Direction Outbound -Action Block -Protocol UDP -LocalAddress $physCidrs -RemotePort $wrtcPorts `
+                            -Profile Any -Enabled True `
+                            -Description 'Block WebRTC STUN/TURN UDP bound to physical NIC subnets even when TUN metric 0 captures ALE routing.' | Out-Null
+                    }
+                    if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-UDP' }
                 }
-                else {
-                    New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-UDP' -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-UDP' `
-                        -Direction Outbound -Action Block -Protocol UDP -LocalAddress $physCidrs -RemotePort $wrtcPorts `
-                        -Profile Any -Enabled True `
-                        -Description 'Block WebRTC STUN/TURN UDP bound to physical NIC subnets even when TUN metric 0 captures ALE routing.' | Out-Null
-                }
-                if ($ruleWrtcLocalTcp) {
-                    Set-NetFirewallRule -InputObject $ruleWrtcLocalTcp -LocalAddress $physCidrs -Enabled True -ErrorAction SilentlyContinue
-                }
-                else {
-                    New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-TCP' -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-TCP' `
-                        -Direction Outbound -Action Block -Protocol TCP -LocalAddress $physCidrs -RemotePort $wrtcPorts `
-                        -Profile Any -Enabled True `
-                        -Description 'Block WebRTC STUN/TURN TCP bound to physical NIC subnets even when TUN metric 0 captures ALE routing.' | Out-Null
+                if (-not ($useApplyCom -and $wrtcLocTcpCom -and (Test-GuardFwComRuleMatch -ComRule $wrtcLocTcpCom -Enabled $true -Action 0 -Direction 2 -Protocol 6 -LocalAddress $physCidrs -RemotePort $wrtcPorts))) {
+                    $ruleWrtcLocalTcp = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Block-WebRTC-LocalIP-TCP' } else { Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-TCP' -ErrorAction SilentlyContinue }
+                    if ($ruleWrtcLocalTcp) {
+                        Set-NetFirewallRule -InputObject $ruleWrtcLocalTcp -LocalAddress $physCidrs -Enabled True -ErrorAction SilentlyContinue
+                    }
+                    else {
+                        New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-TCP' -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-TCP' `
+                            -Direction Outbound -Action Block -Protocol TCP -LocalAddress $physCidrs -RemotePort $wrtcPorts `
+                            -Profile Any -Enabled True `
+                            -Description 'Block WebRTC STUN/TURN TCP bound to physical NIC subnets even when TUN metric 0 captures ALE routing.' | Out-Null
+                    }
+                    if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-TCP' }
                 }
             }
         }
@@ -1005,18 +1212,28 @@ else {
             }
         }
         try {
-            if (-not (Test-Path -LiteralPath $cPolKey)) { New-Item -Path $cPolKey -Force | Out-Null }
-            New-ItemProperty -Path $cPolKey -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-            if (-not (Test-Path -LiteralPath $ePolKey)) { New-Item -Path $ePolKey -Force | Out-Null }
-            New-ItemProperty -Path $ePolKey -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-            New-ItemProperty -Path $ePolKey -Name 'WebRtcLocalhostIpHandling' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
+            $wrtcChanged = @(Set-GuardBrowserWebRtcPolicy -Root $Root)
+            foreach ($c in $wrtcChanged) { Write-Note $c }
         } catch { }
+        foreach ($conf in @(Get-GuardBrowserPolicyConflict)) {
+            Write-Warn ('read-only conflict (not modified): ' + $conf.Key + ' ' + $conf.Name + ' = ' + $conf.Detail)
+        }
+        $wrtcSt = Get-GuardBrowserWebRtcStatus -Root $Root
+        $edgeRow = @($wrtcSt.Rows | Where-Object { $_.Browser -eq 'Edge' })[0]
+        if ($edgeRow.Applicability -ne 'Applies') {
+            Write-Warn ('Edge ' + $edgeRow.PolicyName + ' is configured but is NOT applied: ' + $edgeRow.ApplicabilityNote)
+        }
         Write-Ok 'BlockWebRtcLeak = ON (physical NIC + LocalIP subnet + browser shield + Chrome/Edge policy)'
     }
     else {
-        foreach ($wr in @($ruleWrtcUdp, $ruleWrtcTcp, $ruleWrtcLocalUdp, $ruleWrtcLocalTcp)) {
-            if ($wr -and $wr.Enabled -eq 'True') {
-                Disable-NetFirewallRule -InputObject $wr -ErrorAction SilentlyContinue
+        foreach ($wrName in @('AI-Guard-Block-WebRTC-UDP', 'AI-Guard-Block-WebRTC-TCP', 'AI-Guard-Block-WebRTC-LocalIP-UDP', 'AI-Guard-Block-WebRTC-LocalIP-TCP')) {
+            $wrCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName $wrName } else { $null }
+            if ((-not $useApplyCom) -or ($wrCom -and [bool]$wrCom.Enabled)) {
+                $wr = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name $wrName } else { Get-NetFirewallRule -Name $wrName -ErrorAction SilentlyContinue }
+                if ($wr -and $wr.Enabled -eq 'True') {
+                    Disable-NetFirewallRule -InputObject $wr -ErrorAction SilentlyContinue
+                    if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName $wrName }
+                }
             }
         }
         if (Test-Path -LiteralPath $shieldScript) {
@@ -1030,27 +1247,10 @@ else {
                 Disable-NetFirewallRule -ErrorAction SilentlyContinue
         } catch { }
         try {
-            if (Test-Path -LiteralPath $cPolKey) {
-                if ($dnsBackup -and ($dnsBackup.PSObject.Properties.Name -contains 'ChromeWebRtcPolicy') -and $null -ne $dnsBackup.ChromeWebRtcPolicy) {
-                    New-ItemProperty -Path $cPolKey -Name 'WebRtcIPHandlingPolicy' -Value ([string]$dnsBackup.ChromeWebRtcPolicy) -PropertyType String -Force | Out-Null
-                }
-                else {
-                    Remove-ItemProperty -Path $cPolKey -Name 'WebRtcIPHandlingPolicy' -ErrorAction SilentlyContinue
-                }
-            }
-            if (Test-Path -LiteralPath $ePolKey) {
-                if ($dnsBackup -and ($dnsBackup.PSObject.Properties.Name -contains 'EdgeWebRtcPolicy') -and $null -ne $dnsBackup.EdgeWebRtcPolicy) {
-                    New-ItemProperty -Path $ePolKey -Name 'WebRtcIPHandlingPolicy' -Value ([string]$dnsBackup.EdgeWebRtcPolicy) -PropertyType String -Force | Out-Null
-                }
-                else {
-                    Remove-ItemProperty -Path $ePolKey -Name 'WebRtcIPHandlingPolicy' -ErrorAction SilentlyContinue
-                }
-                if ($dnsBackup -and ($dnsBackup.PSObject.Properties.Name -contains 'EdgeWebRtcLocalhost') -and $null -ne $dnsBackup.EdgeWebRtcLocalhost) {
-                    New-ItemProperty -Path $ePolKey -Name 'WebRtcLocalhostIpHandling' -Value ([string]$dnsBackup.EdgeWebRtcLocalhost) -PropertyType String -Force | Out-Null
-                }
-                else {
-                    Remove-ItemProperty -Path $ePolKey -Name 'WebRtcLocalhostIpHandling' -ErrorAction SilentlyContinue
-                }
+            $rb = Remove-GuardBrowserWebRtcPolicy -Root $Root -BackupObject $dnsBackup
+            foreach ($c in @($rb.Changed)) { Write-Note $c }
+            foreach ($lg in @($rb.LegacyIgnored)) {
+                Write-Note ('ignored historical backup field ' + $lg.Field + ' = ' + $lg.Value + ' (' + $GuardBrowserPolicy.LegacyWebRtcName + ' is never restored)')
             }
         } catch { }
         Write-Ok 'BlockWebRtcLeak = OFF (WebRTC STUN block rules disabled & browser policies restored)'
@@ -1059,7 +1259,7 @@ else {
     # 3. IPv6 & Dual-Stack Precedence toggles
     Write-Step 'applying IPv6 & dual-stack precedence policy'
     if ($policy.DisablePhysicalIpv6) {
-        foreach ($pa in (Get-PhysicalAdaptersAll)) {
+        foreach ($pa in $physAdaptersCached) {
             try {
                 $b = Get-NetAdapterBinding -Name $pa.Name -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue
                 if ($b -and $b.Enabled) {
@@ -1068,7 +1268,13 @@ else {
             }
             catch { }
         }
-        Get-NetFirewallRule -Name 'AI-Guard-Allow-DHCPv6', 'AI-Guard-Allow-NDP' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        $hasV6Boot = $true
+        if ($useApplyCom) {
+            $hasV6Boot = [bool]((Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-DHCPv6') -or (Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-NDP'))
+        }
+        if ($hasV6Boot) {
+            Get-NetFirewallRule -Name 'AI-Guard-Allow-DHCPv6', 'AI-Guard-Allow-NDP' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        }
         Write-Ok 'DisablePhysicalIpv6 = ON (ms_tcpip6 unbound on physical adapters)'
     }
     else {
@@ -1306,56 +1512,31 @@ if ($applyExitCode -eq 0) {
         }
     }
 
-    # ------------------------------------------------------------------ Enforce Official TUN Recommended System Proxy Mode (ProxyEnable = 0)
-    Write-Step 'enforcing official recommended system proxy mode (ProxyEnable = 0, pure TUN mode)'
-    try {
-        $hkcuKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-        if (Test-Path -LiteralPath $hkcuKey) {
-            $cur = Get-ItemProperty -LiteralPath $hkcuKey -ErrorAction SilentlyContinue
-            if ($cur -and $cur.ProxyEnable -ne 0) {
-                Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyEnable' -Value 0 -Type DWord
+    # ------------------------------------------------------------------ Enforce System Proxy Policy (AutoSystemProxy ON/OFF)
+    if ($policy.AutoSystemProxy) {
+        Write-Step 'enforcing AutoSystemProxy = ON (v2rayN SysProxyType = 1, dynamic local proxy port)'
+        try {
+            $spRes = Set-GuardSystemProxyState -Enable $true -V2Root $V2rayNRoot -OnlyEnableWinInetIfCoreReady
+            if ($spRes.WinInetApplied) {
+                Write-Ok ('AutoSystemProxy = ON (ProxyEnable = 1, ' + $spRes.ProxyServer + ', compatible with chained/residential nodes)')
+            }
+            else {
+                Write-Warn ('proxy core not running right now; kept WinINET ProxyEnable = 0 to avoid dead proxy, and set v2rayN SysProxyType = 1 (will auto-enable ' + $spRes.ProxyServer + ' on launch)')
             }
         }
-        foreach ($hive in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
-            if ($hive.PSChildName -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$') { continue }
-            $ik = 'Registry::HKEY_USERS\' + $hive.PSChildName + '\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-            $ie = Get-ItemProperty -LiteralPath $ik -ErrorAction SilentlyContinue
-            if ($ie -and $ie.ProxyEnable -ne 0) {
-                Set-ItemProperty -LiteralPath $ik -Name 'ProxyEnable' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-            }
+        catch {
+            Write-Warn ('system proxy verification notice: ' + $_.Exception.Message)
         }
-        $winInetDef = @'
-using System;
-using System.Runtime.InteropServices;
-public static class AiGuardWinInet {
-    [DllImport("wininet.dll", SetLastError = true)]
-    public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
-    public static void NotifyProxyChanged() {
-        InternetSetOption(IntPtr.Zero, 39, IntPtr.Zero, 0);
-        InternetSetOption(IntPtr.Zero, 37, IntPtr.Zero, 0);
     }
-}
-'@
-        if (-not ('AiGuardWinInet' -as [type])) {
-            Add-Type -TypeDefinition $winInetDef -ErrorAction SilentlyContinue | Out-Null
+    else {
+        Write-Step 'enforcing AutoSystemProxy = OFF (clearing WinINET system proxy and setting v2rayN SysProxyType = 0)'
+        try {
+            $spRes = Set-GuardSystemProxyState -Enable $false -V2Root $V2rayNRoot
+            Write-Ok ('AutoSystemProxy = OFF (ProxyEnable = 0, updated hives=' + $spRes.UpdatedHives + ', pure TUN mode)')
         }
-        if ('AiGuardWinInet' -as [type]) {
-            [AiGuardWinInet]::NotifyProxyChanged()
+        catch {
+            Write-Warn ('system proxy clear notice: ' + $_.Exception.Message)
         }
-        if ($V2rayNRoot -and (Test-Path -LiteralPath (Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json'))) {
-            try {
-                $guiCfgFile = Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json'
-                $guiCfg = Get-Content -LiteralPath $guiCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($guiCfg.SystemProxyItem -and $guiCfg.SystemProxyItem.SysProxyType -ne 0) {
-                    $guiCfg.SystemProxyItem.SysProxyType = 0
-                    $guiCfg | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $guiCfgFile -Encoding UTF8
-                }
-            } catch { }
-        }
-        Write-Ok 'system proxy verified: ProxyEnable = 0 (official TUN recommended mode: pure virtual NIC routing, 0 WinINET conflict)'
-    }
-    catch {
-        Write-Warn ('system proxy verification notice: ' + $_.Exception.Message)
     }
 
     try { Clear-DnsClientCache -ErrorAction SilentlyContinue } catch { }
@@ -1410,18 +1591,18 @@ public static class AiGuardWinInet {
     Write-Host ''
     if ($applyErrors.Count -gt 0) {
         $applyExitCode = 5
-        Write-Host ('[FAILED] AI-Net-Guard v5.9.10 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
+        Write-Host ('[FAILED] AI-Net-Guard v5.10.0 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
         foreach ($ae in $applyErrors) { Write-Host ('  - ' + $ae) -ForegroundColor Red }
     }
     else {
         # Commit policy (persist last-good and mark PolicyCommitted=$true) ONLY after zero errors
         try {
             & $txCommitPolicy
-            Write-Host '[SUCCESS] AI-Net-Guard v5.9.10 configuration applied successfully.' -ForegroundColor Green
+            Write-Host '[SUCCESS] AI-Net-Guard v5.10.0 configuration applied successfully.' -ForegroundColor Green
         }
         catch {
             $applyExitCode = 5
-            Write-Host ('[FAILED] AI-Net-Guard v5.9.10 failed while committing last-good policy: ' + $_.Exception.Message) -ForegroundColor Red
+            Write-Host ('[FAILED] AI-Net-Guard v5.10.0 failed while committing last-good policy: ' + $_.Exception.Message) -ForegroundColor Red
         }
     }
 }

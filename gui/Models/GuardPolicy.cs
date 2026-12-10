@@ -32,9 +32,17 @@ namespace AiNetGuard.Gui.Models
         private bool _preferIpv4Prefix = true;
         private bool _zeroResidentMonitor = true;
         private bool _autoNodeSync = true;
+        private bool _autoSystemProxy = true;
         private bool _autoHealStaleProxy = true;
         private bool _domesticNtp = true;
         private bool _hardenInstallAcl = true;
+
+        [OnDeserializing]
+        private void OnDeserializing(StreamingContext context)
+        {
+            // Legacy guard-policy.json files written before AutoSystemProxy default to true.
+            _autoSystemProxy = true;
+        }
 
         public event PropertyChangedEventHandler PropertyChanged;
 
@@ -99,13 +107,16 @@ namespace AiNetGuard.Gui.Models
         [DataMember(Name = "AutoNodeSync", Order = 41)]
         public bool AutoNodeSync { get => _autoNodeSync; set => SetToggle(ref _autoNodeSync, value); }
 
-        [DataMember(Name = "AutoHealStaleProxy", Order = 42)]
+        [DataMember(Name = "AutoSystemProxy", Order = 42)]
+        public bool AutoSystemProxy { get => _autoSystemProxy; set => SetToggle(ref _autoSystemProxy, value); }
+
+        [DataMember(Name = "AutoHealStaleProxy", Order = 43)]
         public bool AutoHealStaleProxy { get => _autoHealStaleProxy; set => SetToggle(ref _autoHealStaleProxy, value); }
 
-        [DataMember(Name = "DomesticNtp", Order = 43)]
+        [DataMember(Name = "DomesticNtp", Order = 44)]
         public bool DomesticNtp { get => _domesticNtp; set => SetToggle(ref _domesticNtp, value); }
 
-        [DataMember(Name = "HardenInstallAcl", Order = 44)]
+        [DataMember(Name = "HardenInstallAcl", Order = 45)]
         public bool HardenInstallAcl { get => _hardenInstallAcl; set => SetToggle(ref _hardenInstallAcl, value); }
 
         [DataMember(Name = "UpdatedAt", Order = 50)]
@@ -132,6 +143,7 @@ namespace AiNetGuard.Gui.Models
                 PreferIpv4Prefix = false,
                 ZeroResidentMonitor = false,
                 AutoNodeSync = false,
+                AutoSystemProxy = false,
                 AutoHealStaleProxy = false,
                 DomesticNtp = false,
                 HardenInstallAcl = false,
@@ -160,6 +172,7 @@ namespace AiNetGuard.Gui.Models
                 PreferIpv4Prefix = true,
                 ZeroResidentMonitor = true,
                 AutoNodeSync = true,
+                AutoSystemProxy = true,
                 AutoHealStaleProxy = true,
                 DomesticNtp = true,
                 HardenInstallAcl = true,
@@ -182,6 +195,7 @@ namespace AiNetGuard.Gui.Models
             PreferIpv4Prefix = false;
             ZeroResidentMonitor = false;
             AutoNodeSync = false;
+            AutoSystemProxy = false;
             AutoHealStaleProxy = false;
             DomesticNtp = false;
             HardenInstallAcl = false;
@@ -206,6 +220,7 @@ namespace AiNetGuard.Gui.Models
                 PreferIpv4Prefix = true;
                 ZeroResidentMonitor = true;
                 AutoNodeSync = true;
+                AutoSystemProxy = true;
                 AutoHealStaleProxy = true;
                 DomesticNtp = true;
                 HardenInstallAcl = true;
@@ -226,6 +241,7 @@ namespace AiNetGuard.Gui.Models
                 PreferIpv4Prefix = true;
                 ZeroResidentMonitor = true;
                 AutoNodeSync = true;
+                AutoSystemProxy = true;
                 AutoHealStaleProxy = true;
                 DomesticNtp = true;
                 HardenInstallAcl = true;
@@ -246,6 +262,7 @@ namespace AiNetGuard.Gui.Models
                 PreferIpv4Prefix = true;
                 ZeroResidentMonitor = true;
                 AutoNodeSync = true;
+                AutoSystemProxy = true;
                 AutoHealStaleProxy = true;
                 DomesticNtp = true;
                 HardenInstallAcl = true;
@@ -258,7 +275,7 @@ namespace AiNetGuard.Gui.Models
             if (AllowCnDirect && AllowLan && AllowNcsi && QuarantineRogueAllow &&
                 LockPhysicalDns && DisableSmhnr && DisableLlmnrNetbios && !StrictNrptDoh && BlockWebRtcLeak &&
                 DisablePhysicalIpv6 && PreferIpv4Prefix && ZeroResidentMonitor &&
-                AutoNodeSync && AutoHealStaleProxy && DomesticNtp && HardenInstallAcl)
+                AutoNodeSync && AutoSystemProxy && AutoHealStaleProxy && DomesticNtp && HardenInstallAcl)
             {
                 return "Recommended";
             }
@@ -266,7 +283,7 @@ namespace AiNetGuard.Gui.Models
             if (!AllowCnDirect && AllowLan && !AllowNcsi && QuarantineRogueAllow &&
                 LockPhysicalDns && DisableSmhnr && DisableLlmnrNetbios && BlockWebRtcLeak &&
                 DisablePhysicalIpv6 && PreferIpv4Prefix && ZeroResidentMonitor &&
-                AutoNodeSync && AutoHealStaleProxy && DomesticNtp && HardenInstallAcl)
+                AutoNodeSync && AutoSystemProxy && AutoHealStaleProxy && DomesticNtp && HardenInstallAcl)
             {
                 return "StrictLock";
             }
@@ -274,7 +291,7 @@ namespace AiNetGuard.Gui.Models
             if (AllowCnDirect && AllowLan && AllowNcsi && QuarantineRogueAllow &&
                 LockPhysicalDns && DisableSmhnr && !DisableLlmnrNetbios && !StrictNrptDoh && BlockWebRtcLeak &&
                 !DisablePhysicalIpv6 && PreferIpv4Prefix && ZeroResidentMonitor &&
-                AutoNodeSync && AutoHealStaleProxy && DomesticNtp && HardenInstallAcl)
+                AutoNodeSync && AutoSystemProxy && AutoHealStaleProxy && DomesticNtp && HardenInstallAcl)
             {
                 return "Compatible";
             }
@@ -303,6 +320,7 @@ namespace AiNetGuard.Gui.Models
                 PreferIpv4Prefix = PreferIpv4Prefix,
                 ZeroResidentMonitor = ZeroResidentMonitor,
                 AutoNodeSync = AutoNodeSync,
+                AutoSystemProxy = AutoSystemProxy,
                 AutoHealStaleProxy = AutoHealStaleProxy,
                 DomesticNtp = DomesticNtp,
                 HardenInstallAcl = HardenInstallAcl,
@@ -312,7 +330,7 @@ namespace AiNetGuard.Gui.Models
 
         public int CountDifferences(GuardPolicy other)
         {
-            if (other == null) return 16;
+            if (other == null) return 17;
             int diffs = 0;
             if (AllowCnDirect != other.AllowCnDirect) diffs++;
             if (AllowLan != other.AllowLan) diffs++;
@@ -327,6 +345,7 @@ namespace AiNetGuard.Gui.Models
             if (PreferIpv4Prefix != other.PreferIpv4Prefix) diffs++;
             if (ZeroResidentMonitor != other.ZeroResidentMonitor) diffs++;
             if (AutoNodeSync != other.AutoNodeSync) diffs++;
+            if (AutoSystemProxy != other.AutoSystemProxy) diffs++;
             if (AutoHealStaleProxy != other.AutoHealStaleProxy) diffs++;
             if (DomesticNtp != other.DomesticNtp) diffs++;
             if (HardenInstallAcl != other.HardenInstallAcl) diffs++;
@@ -351,6 +370,7 @@ namespace AiNetGuard.Gui.Models
                 case "PreferIpv4Prefix": return PreferIpv4Prefix;
                 case "ZeroResidentMonitor": return ZeroResidentMonitor;
                 case "AutoNodeSync": return AutoNodeSync;
+                case "AutoSystemProxy": return AutoSystemProxy;
                 case "AutoHealStaleProxy": return AutoHealStaleProxy;
                 case "DomesticNtp": return DomesticNtp;
                 case "HardenInstallAcl": return HardenInstallAcl;
@@ -375,6 +395,7 @@ namespace AiNetGuard.Gui.Models
                 case "PreferIpv4Prefix": PreferIpv4Prefix = value; break;
                 case "ZeroResidentMonitor": ZeroResidentMonitor = value; break;
                 case "AutoNodeSync": AutoNodeSync = value; break;
+                case "AutoSystemProxy": AutoSystemProxy = value; break;
                 case "AutoHealStaleProxy": AutoHealStaleProxy = value; break;
                 case "DomesticNtp": DomesticNtp = value; break;
                 case "HardenInstallAcl": HardenInstallAcl = value; break;
@@ -609,8 +630,8 @@ namespace AiNetGuard.Gui.Models
                 BadgeTextZh = "推荐开启",
                 BadgeTextEn = "Recommended",
                 IsRecommended = true,
-                SummaryZh = "在物理网卡出站方向封锁 STUN/TURN 常见端口（UDP/TCP 3478/5349/19302-19309）并锁定 Chrome/Edge WebRtcIPHandlingPolicy=disable_non_proxied_udp，同时防护 VLESS 与 Hysteria2/sing-box 下真实公网 IP 泄漏。",
-                SummaryEn = "Blocks outbound STUN/TURN ports (3478/5349/19302-19309) on physical adapters and enforces Chrome/Edge WebRtcIPHandlingPolicy=disable_non_proxied_udp, stopping real IP leaks across both VLESS and Hysteria2."
+                SummaryZh = "在物理网卡出站方向封锁 STUN/TURN 常见端口（UDP/TCP 3478/5349/19302-19309），并写入 Chrome WebRtcIPHandling 与 Edge WebRtcLocalhostIpHandling = disable_non_proxied_udp，同时防护 VLESS 与 Hysteria2/sing-box 下真实公网 IP 泄漏。注意：Edge 登录 Microsoft 个人账户的配置文件不会应用该浏览器策略，此时由防火墙层单独承担防护。",
+                SummaryEn = "Blocks outbound STUN/TURN ports (3478/5349/19302-19309) on physical adapters and writes Chrome WebRtcIPHandling plus Edge WebRtcLocalhostIpHandling = disable_non_proxied_udp, stopping real IP leaks across both VLESS and Hysteria2. Note: Edge does not apply this browser policy to a profile signed in with a Microsoft account, where the firewall layer alone provides the protection."
             },
 
             new FeatureToggleItem
@@ -663,8 +684,21 @@ namespace AiNetGuard.Gui.Models
                 BadgeTextZh = "推荐开启",
                 BadgeTextEn = "Recommended",
                 IsRecommended = true,
-                SummaryZh = "在 v2rayN 中切换节点、更换协议（如 VLESS 切 Hysteria2 端口跳跃）或切换代理内核时，自动识别并更新防火墙放行节点 IP 与端口。",
-                SummaryEn = "Automatically detects node changes, protocol updates (e.g. VLESS to Hysteria2 port hopping), or core changes in v2rayN and updates firewall rules."
+                SummaryZh = "在 v2rayN 中切换节点、更换协议（如 VLESS 切 Hysteria2 端口跳跃）或切换代理内核时，自动识别并更新防火墙放行节点 IP 与端口；已开启候选白名单时若导入新节点也会自动刷新。",
+                SummaryEn = "Automatically detects node changes, protocol updates (e.g. VLESS to Hysteria2 port hopping), or core changes in v2rayN and updates firewall rules; also auto-refreshes opt-in candidate whitelist when guiNDB.db changes."
+            },
+            new FeatureToggleItem
+            {
+                CategoryZh = "四、零驻留自愈、多核联动与防篡改加固 (Automation & Tamper-Lock)",
+                CategoryEn = "4. Zero-Resident Automation & Tamper Protection",
+                Key = "AutoSystemProxy",
+                TitleZh = "默认自动配置 Windows 系统代理 (兼容家宽/链式节点)",
+                TitleEn = "Auto-Configure Windows System Proxy (Residential / Chained Nodes)",
+                BadgeTextZh = "推荐开启",
+                BadgeTextEn = "Recommended",
+                IsRecommended = true,
+                SummaryZh = "部署时自动将 v2rayN 设为「自动配置系统代理」（SysProxyType=1），并在代理核心就绪时自动配置 WinINET 至 v2rayN 实际本地端口（如 127.0.0.1:10808），确保家宽链式代理通过域名直达住宅出口；关闭则切回纯 TUN 清除代理模式。",
+                SummaryEn = "Sets v2rayN to Auto System Proxy (SysProxyType=1) and configures WinINET to v2rayN's detected local port (e.g. 127.0.0.1:10808) when the proxy core is running, keeping chained residential-IP nodes routing cleanly by domain. Turn off to revert to pure TUN mode."
             },
             new FeatureToggleItem
             {
@@ -676,8 +710,8 @@ namespace AiNetGuard.Gui.Models
                 BadgeTextZh = "推荐开启",
                 BadgeTextEn = "Recommended",
                 IsRecommended = true,
-                SummaryZh = "TUN 模式官方推荐状态为清除系统代理（ProxyEnable=0），全流量由虚拟网卡接管。若代理软件崩溃或关机残留失效的 127.0.0.1 代理时自动清理恢复为推荐纯净状态。",
-                SummaryEn = "Official TUN recommendation is ProxyEnable=0 (cleared proxy, all traffic via virtual NIC). Automatically clears stale 127.0.0.1 proxy on crash or unexpected shutdown to restore clean recommended state."
+                SummaryZh = "代理正常运行时保持你选择的系统代理状态；一旦代理软件异常崩溃或关机残留失效的 127.0.0.1 死代理，立即自动清理防止国内网页假断网。",
+                SummaryEn = "Preserves active system proxy while v2rayN/core is running, and automatically clears stale 127.0.0.1 loopback proxy after crashes or unexpected shutdowns so domestic sites stay reachable."
             },
             new FeatureToggleItem
             {

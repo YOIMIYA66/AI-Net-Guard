@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.10 - step 3: comprehensive verification (run as Administrator).
+    AI-Net-Guard v5.10.0 - step 3: comprehensive verification (run as Administrator).
 
 .DESCRIPTION
     Verifies both static configuration invariants and live network behaviour for
-    AI-Net-Guard v5.9.10 (works in both TUN-ON and TUN-OFF states, multi-core aware,
+    AI-Net-Guard v5.10.0 (works in both TUN-ON and TUN-OFF states, multi-core aware,
     bypasses HKCU HTTP proxy to test the real kernel WFP/TUN datapath, and
     auto-cleans temporary WFP XML dumps unless -KeepCaptures is passed).
 
@@ -42,6 +42,15 @@ if (-not $V2rayNRoot) {
     }
 }
 $script:results = @()
+foreach ($candCommon in @((Join-Path $PSScriptRoot 'lib-guard-common.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-guard-common.ps1'), (Join-Path $Root 'lib-guard-common.ps1'))) {
+    if ($candCommon -and (Test-Path -LiteralPath $candCommon)) { . $candCommon; break }
+}
+
+$libBrowserVerify = $null
+foreach ($cand in @((Join-Path $PSScriptRoot 'lib-browser-policy.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-browser-policy.ps1'), (Join-Path $Root 'lib-browser-policy.ps1'))) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libBrowserVerify = $cand; break }
+}
+if ($libBrowserVerify) { . $libBrowserVerify }
 
 function Check {
     param([string]$Name, [scriptblock]$Body, [string]$Expect)
@@ -126,43 +135,33 @@ function Get-HttpExceptionCode($ErrorRecord) {
 function Get-NodeInfo {
     $cfgPath = Join-Path $V2rayNRoot 'binConfigs\config.json'
     $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $addr = ''
-    $port = ''
-    $net = ''
-    $n = $cfg.outbounds | Where-Object { $_.protocol -in @('vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'wireguard', 'socks', 'http') } | Select-Object -First 1
-    if ($n) {
-        $addr = [string]$n.settings.address
-        $port = [string]$n.settings.port
-        if (-not $addr -and $n.settings.vnext) {
-            $addr = [string]$n.settings.vnext[0].address
-            $port = [string]$n.settings.vnext[0].port
-        }
-        if (-not $addr -and $n.settings.servers) {
-            $addr = [string]$n.settings.servers[0].address
-            $port = [string]$n.settings.servers[0].port
-        }
-        $net = [string]$n.streamSettings.network
-    }
-    else {
-        $sn = $cfg.outbounds | Where-Object { $_.type -in @('hysteria2', 'hysteria', 'tuic', 'vless', 'vmess', 'trojan', 'shadowsocks', 'wireguard', 'anytls', 'socks', 'http') } | Select-Object -First 1
-        if (-not $sn) { throw 'no proxy outbound in config.json' }
-        $addr = [string]$sn.server
-        $port = [string]$sn.server_port
-        $net = [string]$sn.type
-    }
+    $parsed = if (Get-Command Get-GuardProxyConfigEndpoints -ErrorAction SilentlyContinue) { Get-GuardProxyConfigEndpoints -Cfg $cfg } else { $null }
+    if (-not $parsed) { throw 'no proxy outbound in config.json' }
+    $addr = [string]$parsed.Address
+    $rawAddrs = if ($parsed.Addresses -and $parsed.Addresses.Count -gt 0) { @($parsed.Addresses) } else { @($addr) }
+    $port = [string]$parsed.Port
+    $net = [string]$parsed.Network
     if (-not $addr) { throw 'no node address in config.json' }
-    $ips = @($addr)
-    if ($addr -notmatch '^\d{1,3}(\.\d{1,3}){3}$') {
-        $ips = @()
-        try {
-            $doh = (Invoke-DirectHttp -Url ('https://223.5.5.5/resolve?name=' + [uri]::EscapeDataString($addr) + '&type=A') -TimeoutSec 4).Content | ConvertFrom-Json
-            $ips = @($doh.Answer | Where-Object { $_.type -eq 1 -and $_.data -match '^\d{1,3}(\.\d{1,3}){3}$' } | ForEach-Object { [string]$_.data })
+    $ips = @()
+    foreach ($ra in $rawAddrs) {
+        if (-not $ra) { continue }
+        if ($ra -match '^\d{1,3}(\.\d{1,3}){3}$') {
+            $ips += $ra
         }
-        catch { }
-        if ($ips.Count -eq 0) {
-            $ips = @(Resolve-DnsName -Name $addr -Type A -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress } | Select-Object -ExpandProperty IPAddress)
+        else {
+            $resIps = @()
+            try {
+                $doh = (Invoke-DirectHttp -Url ('https://223.5.5.5/resolve?name=' + [uri]::EscapeDataString($ra) + '&type=A') -TimeoutSec 4).Content | ConvertFrom-Json
+                $resIps = @($doh.Answer | Where-Object { $_.type -eq 1 -and $_.data -match '^\d{1,3}(\.\d{1,3}){3}$' } | ForEach-Object { [string]$_.data })
+            }
+            catch { }
+            if ($resIps.Count -eq 0) {
+                $resIps = @(Resolve-DnsName -Name $ra -Type A -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress } | Select-Object -ExpandProperty IPAddress)
+            }
+            $ips += @($resIps)
         }
     }
+    $ips = @($ips | Where-Object { $_ } | Select-Object -Unique)
     [pscustomobject]@{
         Address = $addr
         Ips     = $ips
@@ -193,7 +192,7 @@ function Get-FirewallRuleStates {
 
 Assert-Admin
 Write-Host ''
-Write-Host 'AI-Net-Guard v5.9.10 verification' -ForegroundColor Cyan
+Write-Host 'AI-Net-Guard v5.10.0 verification' -ForegroundColor Cyan
 Write-Host ''
 
 $ruleStates = Get-FirewallRuleStates
@@ -339,12 +338,33 @@ Check 'WebRTC STUN leak protection (physical NIC + LocalIP block rules)' {
     'Interface + LocalIP UDP/TCP rules active'
 } 'WebRTC STUN block rules present and enabled'
 
-Check 'Chromium WebRTC enterprise policy hardened' {
-    $c = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
-    $e = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
-    if ($c -ne 'disable_non_proxied_udp' -or $e -ne 'disable_non_proxied_udp') { throw ('policy not set: Chrome=' + $c + ' Edge=' + $e) }
-    'Chrome+Edge disable_non_proxied_udp'
-} 'disable_non_proxied_udp'
+Check 'Chromium WebRTC enterprise policy configured (correct names)' {
+    if (-not $libBrowserVerify) { throw 'lib-browser-policy.ps1 not found; cannot verify policy names' }
+    $st = Get-GuardBrowserWebRtcStatus -Root $Root
+    foreach ($r in @($st.Rows)) {
+        if (-not $r.Configured) { throw ($r.Browser + ' ' + $r.PolicyName + ' not configured (value=' + $r.ConfiguredValue + ')') }
+        if ($r.LegacyPresent) { throw ($r.Browser + ' still carries the unknown policy name ' + $GuardBrowserPolicy.LegacyWebRtcName) }
+    }
+    'Chrome WebRtcIPHandling + Edge WebRtcLocalhostIpHandling = disable_non_proxied_udp; no unknown legacy name'
+} 'Chrome WebRtcIPHandling / Edge WebRtcLocalhostIpHandling = disable_non_proxied_udp'
+
+Check 'Edge WebRTC policy applicability (Microsoft-account profiles)' {
+    if (-not $libBrowserVerify) { throw 'lib-browser-policy.ps1 not found; cannot verify applicability' }
+    $st = Get-GuardBrowserWebRtcStatus -Root $Root
+    $edge = @($st.Rows | Where-Object { $_.Browser -eq 'Edge' })[0]
+    if ($edge.Applicability -eq 'Unknown') { throw ('cannot determine: ' + $edge.ApplicabilityNote) }
+    if ($edge.Applicability -eq 'NotApplicableForMsaProfile') {
+        return ('policy is configured but is NOT applied: ' + $edge.ApplicabilityNote)
+    }
+    'policy applies to the detected Edge profiles'
+} 'applicability determined and reported honestly'
+
+Check 'WebRTC policy override conflicts (read-only)' {
+    if (-not $libBrowserVerify) { throw 'lib-browser-policy.ps1 not found; cannot scan for overrides' }
+    $conf = @(Get-GuardBrowserPolicyConflict)
+    if ($conf.Count -eq 0) { return 'no WebRtcIPHandlingUrl / WebRtcLocalIpsAllowedUrls on HKLM or HKCU' }
+    return ('detected (not modified): ' + (($conf | ForEach-Object { $_.Key + ' ' + $_.Name }) -join '; '))
+} 'no per-URL override or local-IP allowlist'
 
 Check 'Windows NTP server domestic-capable' {
     $ntp = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters' -ErrorAction SilentlyContinue).NtpServer
@@ -373,12 +393,12 @@ Check 'system proxy hygiene' {
         if ($xrayProcs.Count -eq 0) {
             throw ('ProxyEnable=1 (' + $ie.ProxyServer + ') while xray.exe is stopped - clear system proxy so domestic sites work')
         }
-        'system proxy ON (' + $ie.ProxyServer + ') + xray running (tip: turn off system proxy in v2rayN for clean TUN-only toggling)'
+        'system proxy ON (' + $ie.ProxyServer + ') + proxy core running (default auto-system-proxy mode)'
     }
     else {
-        'system proxy OFF (clean TUN-only control)'
+        'system proxy OFF (manual override; enable auto system proxy if using chained/residential nodes)'
     }
-} 'no dead proxy; TUN-only recommended'
+} 'no dead proxy; auto system proxy active when core runs'
 
 # ---------------------------------------------------------------- functional
 Write-Host ''

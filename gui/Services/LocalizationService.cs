@@ -84,8 +84,8 @@ namespace AiNetGuard.Gui.Services
 
         private static readonly Dictionary<string, string> StringsZh = new Dictionary<string, string>
         {
-            ["AppTitle"] = "AI-Net-Guard v5.9.10 — Windows 内核级防泄漏与智能分流配置中心",
-            ["HeaderVersionBadge"] = "v5.9.10 原生桌面版",
+            ["AppTitle"] = "AI-Net-Guard v5.10.0 — Windows 内核级防泄漏与智能分流配置中心",
+            ["HeaderVersionBadge"] = "v5.10.0 原生桌面版",
             ["HeaderSubtitle"] = "Windows 内核级 WFP 失败关闭防泄漏 · 国内直连白名单 · 零内存事件自愈配置中心",
             ["RescueBtn"] = "应急脱困",
             ["RescueBtnToolTip"] = "若遇网络异常或急需上网，一键秒级重置 Windows 原生网络并解除所有内核拦截",
@@ -138,14 +138,16 @@ namespace AiNetGuard.Gui.Services
             // v2rayN Row
             ["V2rayNPathLabel"] = "v2rayN 目录：",
             ["BrowseBtn"] = "浏览选择...",
+            ["SyncCandidatesBtn"] = "刷新候选节点",
+            ["SyncCandidatesTip"] = "扫描 v2rayN 全部节点并刷新候选节点白名单，方便导入新订阅后直接批量真连接测速",
             ["V2rayNValid"] = "已识别配置",
             ["V2rayNInvalid"] = "未找到配置",
 
             // System Proxy Banner
-            ["SystemProxyOn"] = "Windows 系统代理：已开启为 {0}（WinINET 代理生效中，若已开 TUN 建议清除）",
-            ["SystemProxyOff"] = "Windows 系统代理：已清除 (ProxyEnable=0 · 官方推荐 TUN 纯净状态，全量流量无感走虚拟网卡，免 WinINET 冲突)",
-            ["ClearSysProxyBtnOff"] = "恢复为官方推荐状态 (清除代理)",
-            ["ClearSysProxyBtnOn"] = "临时开启系统代理",
+            ["SystemProxyOn"] = "Windows 系统代理：已自动开启为 {0}（默认推荐模式 · 兼容家宽/链式节点与全系统 HTTP/HTTPS 流量）",
+            ["SystemProxyOff"] = "Windows 系统代理：当前已关闭 (ProxyEnable=0) · 如使用家宽/链式节点建议恢复自动设置系统代理",
+            ["ClearSysProxyBtnOff"] = "临时关闭系统代理",
+            ["ClearSysProxyBtnOn"] = "恢复默认自动设置系统代理",
 
             // Presets
             ["PresetsTitle"] = "防护方案预设",
@@ -199,8 +201,8 @@ namespace AiNetGuard.Gui.Services
 
         private static readonly Dictionary<string, string> StringsEn = new Dictionary<string, string>
         {
-            ["AppTitle"] = "AI-Net-Guard v5.9.10 — Windows Kernel Leak Shield & Smart Split-Tunneling",
-            ["HeaderVersionBadge"] = "v5.9.10 Native Desktop",
+            ["AppTitle"] = "AI-Net-Guard v5.10.0 — Windows Kernel Leak Shield & Smart Split-Tunneling",
+            ["HeaderVersionBadge"] = "v5.10.0 Native Desktop",
             ["HeaderSubtitle"] = "Windows Kernel WFP Fail-Closed Leak Shield · Domestic Direct Whitelist · Zero-RAM Event-Triggered Center",
             ["RescueBtn"] = "Rescue",
             ["RescueBtnToolTip"] = "Instantly reset Windows native networking and release all kernel intercepts in an emergency",
@@ -253,14 +255,16 @@ namespace AiNetGuard.Gui.Services
             // v2rayN Row
             ["V2rayNPathLabel"] = "v2rayN Path:",
             ["BrowseBtn"] = "Browse...",
+            ["SyncCandidatesBtn"] = "Sync Candidates",
+            ["SyncCandidatesTip"] = "Scan all v2rayN profiles and refresh the candidate-node firewall whitelist for batch latency testing",
             ["V2rayNValid"] = "Config Detected",
             ["V2rayNInvalid"] = "Config Not Found",
 
             // System Proxy Banner
-            ["SystemProxyOn"] = "Windows System Proxy: Enabled at {0} (WinINET proxy active, clearing is recommended if TUN is ON)",
-            ["SystemProxyOff"] = "Windows System Proxy: Cleared (ProxyEnable=0 · Official Recommended Pure State, TUN Kernel Routing, 0 WinINET Conflicts)",
-            ["ClearSysProxyBtnOff"] = "Restore to Official Recommended (Clear Proxy)",
-            ["ClearSysProxyBtnOn"] = "Temporarily Enable System Proxy",
+            ["SystemProxyOn"] = "Windows System Proxy: Auto-enabled at {0} (Default Recommended · Compatible with residential/chained nodes)",
+            ["SystemProxyOff"] = "Windows System Proxy: Disabled (ProxyEnable=0) · Enabling auto system proxy is recommended for residential/chained nodes",
+            ["ClearSysProxyBtnOff"] = "Temporarily Clear System Proxy",
+            ["ClearSysProxyBtnOn"] = "Restore Default Auto System Proxy",
 
             // Presets
             ["PresetsTitle"] = "Security Presets",

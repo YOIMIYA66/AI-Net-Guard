@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.10 - zero-resident static guard, persistent GUI/CLI policy engine, multi-core auto node sync, drift quarantine, SMHNR hardening, and event-task manager.
+    AI-Net-Guard v5.10.0 - zero-resident static guard, persistent GUI/CLI policy engine, multi-core auto node sync, drift quarantine, SMHNR hardening, and event-task manager.
 
 .DESCRIPTION
     The guard itself is 100% STATIC in Windows kernel WFP (BFE / tcpip.sys):
@@ -93,6 +93,7 @@ function Get-GuardPolicy {
         PreferIpv4Prefix     = $true
         ZeroResidentMonitor  = $true
         AutoNodeSync         = (-not [bool]$DisableAutoNodeSync)
+        AutoSystemProxy      = $true
         AutoHealStaleProxy   = (-not [bool]$SkipStaleProxyHeal)
         DomesticNtp          = $true
         HardenInstallAcl     = $true
@@ -207,6 +208,18 @@ if (-not $libStun) {
 . $libStun
 $stunPorts = @(Get-StunGuardPortStrings)
 $webrtcPorts = @($stunPorts)
+
+$libBrowserMode = ''
+$browserCandidates = @((Join-Path $Root 'scripts\lib-browser-policy.ps1'), (Join-Path $Root 'lib-browser-policy.ps1'))
+if ($PSScriptRoot) { $browserCandidates = @((Join-Path $PSScriptRoot 'lib-browser-policy.ps1')) + $browserCandidates }
+foreach ($cand in $browserCandidates) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libBrowserMode = $cand; break }
+}
+if (-not $libBrowserMode) {
+    Write-Host '[!] lib-browser-policy.ps1 missing - cannot write the Chrome/Edge WebRTC policy names' -ForegroundColor Red
+    exit 1
+}
+. $libBrowserMode
 
 # ---------------------------------------------------------------- helpers (zero-CIM fast primitives)
 function Write-MonitorLog([string]$msg) {
@@ -766,104 +779,7 @@ function Resolve-DomainIpsSafe {
 }
 
 function Parse-ProxyConfigFast($Cfg) {
-    if (-not $Cfg -or -not $Cfg.outbounds) { return $null }
-
-    # 1. Xray config format (outbounds[].protocol)
-    $xNode = $Cfg.outbounds | Where-Object { $_.protocol -in @('vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'wireguard', 'socks', 'http') } | Select-Object -First 1
-    if ($xNode) {
-        $addr = [string]$xNode.settings.address
-        $pt = [string]$xNode.settings.port
-        if (-not $addr -and $xNode.settings.vnext) {
-            $addr = [string]$xNode.settings.vnext[0].address
-            $pt = [string]$xNode.settings.vnext[0].port
-        }
-        if (-not $addr -and $xNode.settings.servers) {
-            $addr = [string]$xNode.settings.servers[0].address
-            $pt = [string]$xNode.settings.servers[0].port
-        }
-        if (-not $addr -and $xNode.settings.peers) {
-            $ep = [string]$xNode.settings.peers[0].endpoint
-            if ($ep -match '^(.+):(\d+)$') { $addr = $matches[1].Trim('[', ']'); $pt = $matches[2] }
-        }
-        if (-not $addr -or -not $pt) { return $null }
-
-        $net = [string]$xNode.streamSettings.network
-        $proto = [string]$xNode.protocol
-        $alpn = @()
-        try { if ($xNode.streamSettings.tlsSettings.alpn) { $alpn += @($xNode.streamSettings.tlsSettings.alpn) } } catch { }
-        try { if ($xNode.streamSettings.realitySettings.alpn) { $alpn += @($xNode.streamSettings.realitySettings.alpn) } } catch { }
-        $isUdp = ($net -match '(?i)quic|kcp|hysteria|wireguard' -or $proto -match '(?i)hysteria|wireguard' -or ($alpn -contains 'h3'))
-        $uPorts = if ($isUdp) { if ($net -match '(?i)kcp') { @('1-65535') } else { @($pt) } } else { @() }
-        return [pscustomobject]@{
-            CoreType = 'xray'
-            Protocol = $proto
-            Network  = $net
-            Address  = $addr
-            TcpPorts = @($pt)
-            Udp      = $isUdp
-            UdpPorts = $uPorts
-        }
-    }
-
-    # 2. sing-box config format (outbounds[].type, e.g. Hysteria2 / TUIC / WireGuard / VLESS / AnyTLS)
-    $sList = @($Cfg.outbounds | Where-Object { $_.type -in @('hysteria2', 'hysteria', 'tuic', 'vless', 'vmess', 'trojan', 'shadowsocks', 'wireguard', 'anytls', 'socks', 'http') })
-    if ($sList.Count -gt 0) {
-        $sNode = $sList[0]
-        $addrs = @()
-        $ports = @()
-        $tPorts = @()
-        $isUdp = $false
-        foreach ($item in $sList) {
-            $ia = [string]$item.server
-            $ipList = @()
-            if ($item.server_port) { $ipList += ([string]$item.server_port) }
-            if ($item.server_ports) {
-                foreach ($sp in @($item.server_ports)) {
-                    # sing-box uses "20000:30000" for Hysteria2 port-hopping ranges; Windows Firewall uses "20000-30000"
-                    $norm = ([string]$sp).Replace(':', '-').Trim()
-                    if ($norm) { $ipList += $norm }
-                }
-            }
-            if (-not $ia -and $item.peers) {
-                $ia = [string]$item.peers[0].server
-                if ($item.peers[0].server_port) { $ipList += ([string]$item.peers[0].server_port) }
-            }
-            if ($ia) { $addrs += $ia }
-            $ipList = @($ipList | Where-Object { $_ } | Select-Object -Unique)
-            if ($ipList.Count -gt 0) {
-                $ports += $ipList
-                $pType = [string]$item.type
-                $pNet = if ($item.transport -and $item.transport.type) { [string]$item.transport.type } else { $pType }
-                $pAlpn = @()
-                try { if ($item.tls -and $item.tls.alpn) { $pAlpn += @($item.tls.alpn) } } catch { }
-                if (($pType -in @('hysteria2', 'hysteria', 'tuic', 'wireguard')) -or ($pNet -match '(?i)quic') -or ($pAlpn -contains 'h3')) {
-                    $isUdp = $true
-                }
-                if ($pType -in @('hysteria2', 'hysteria', 'tuic', 'wireguard')) { $tPorts += $ipList[0] }
-                else { $tPorts += $ipList }
-            }
-        }
-        $addrs = @($addrs | Where-Object { $_ } | Select-Object -Unique)
-        $ports = @($ports | Where-Object { $_ } | Select-Object -Unique)
-        $tPorts = @($tPorts | Where-Object { $_ } | Select-Object -Unique)
-        if ($addrs.Count -eq 0 -or $ports.Count -eq 0) { return $null }
-
-        $proto = [string]$sNode.type
-        $net = if ($sNode.transport -and $sNode.transport.type) { [string]$sNode.transport.type } else { $proto }
-        $uPorts = if ($isUdp) { $ports } else { @() }
-        return [pscustomobject]@{
-            CoreType  = 'sing-box'
-            Protocol  = $proto
-            Network   = $net
-            Address   = $addrs[0]
-            Addresses = $addrs
-            TcpPorts  = $tPorts
-            Udp       = $isUdp
-            UdpPorts  = $uPorts
-        }
-    }
-
-    return $null
+    return (Get-GuardProxyConfigEndpoints -Cfg $Cfg)
 }
 
 function Test-NodeMetaFastHit([string]$StampPrefix) {
@@ -1771,46 +1687,16 @@ function Set-SmhnrHardening {
 }
 
 function Set-WebRtcPolicy {
-    param([bool]$Enable = $true)
-    $changed = $false
+    param([bool]$Enable = $true, $BackupObject = $null)
     try {
-        $cPol = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
-        $ePol = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
         if ($Enable) {
-            $curC = (Get-ItemProperty -LiteralPath $cPol -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
-            if ($curC -ne 'disable_non_proxied_udp') {
-                if (-not (Test-Path -LiteralPath $cPol)) { New-Item -Path $cPol -Force | Out-Null }
-                New-ItemProperty -Path $cPol -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-                $changed = $true
-            }
-            $ep = Get-ItemProperty -LiteralPath $ePol -ErrorAction SilentlyContinue
-            if (-not $ep -or $ep.WebRtcIPHandlingPolicy -ne 'disable_non_proxied_udp' -or $ep.WebRtcLocalhostIpHandling -ne 'disable_non_proxied_udp') {
-                if (-not (Test-Path -LiteralPath $ePol)) { New-Item -Path $ePol -Force | Out-Null }
-                New-ItemProperty -Path $ePol -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $ePol -Name 'WebRtcLocalhostIpHandling' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-                $changed = $true
-            }
+            $changed = @(Set-GuardBrowserWebRtcPolicy -Root $Root)
+            return ($changed.Count -gt 0)
         }
-        else {
-            if (Test-Path -LiteralPath $cPol) {
-                $curC = (Get-ItemProperty -LiteralPath $cPol -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
-                if ($null -ne $curC) {
-                    Remove-ItemProperty -Path $cPol -Name 'WebRtcIPHandlingPolicy' -ErrorAction SilentlyContinue
-                    $changed = $true
-                }
-            }
-            if (Test-Path -LiteralPath $ePol) {
-                $ep = Get-ItemProperty -LiteralPath $ePol -ErrorAction SilentlyContinue
-                if ($ep -and ($null -ne $ep.WebRtcIPHandlingPolicy -or $null -ne $ep.WebRtcLocalhostIpHandling)) {
-                    Remove-ItemProperty -Path $ePol -Name 'WebRtcIPHandlingPolicy' -ErrorAction SilentlyContinue
-                    Remove-ItemProperty -Path $ePol -Name 'WebRtcLocalhostIpHandling' -ErrorAction SilentlyContinue
-                    $changed = $true
-                }
-            }
-        }
+        $res = Remove-GuardBrowserWebRtcPolicy -Root $Root -BackupObject $BackupObject
+        return (@($res.Changed).Count -gt 0)
     }
-    catch { }
-    return $changed
+    catch { return $false }
 }
 
 function Set-BrowserDohPolicy {
@@ -1832,6 +1718,10 @@ function Set-BrowserDohPolicy {
                 New-ItemProperty -Path $ePol -Name 'DnsOverHttpsMode' -Value 'off' -PropertyType String -Force | Out-Null
                 $changed = $true
             }
+            if (Get-Command Set-GuardChromePrivacyPolicy -ErrorAction SilentlyContinue) {
+                $cpCh = @(Set-GuardChromePrivacyPolicy -Root $Root)
+                if ($cpCh.Count -gt 0) { $changed = $true }
+            }
         }
         else {
             if (Test-Path -LiteralPath $cPol) {
@@ -1852,6 +1742,44 @@ function Set-BrowserDohPolicy {
     }
     catch { }
     return $changed
+}
+
+function Sync-CandidateNodesIfDbDrifted {
+    if ($DisableAutoNodeSync) { return }
+    if (-not (Get-Command Read-GuardCandidateNodes -ErrorAction SilentlyContinue)) { return }
+    if (-not (Get-Command Get-GuardFileStamp -ErrorAction SilentlyContinue)) { return }
+
+    $candFile = Join-Path $Root 'backup\candidate-nodes.json'
+    $cand = Read-GuardCandidateNodes -Path $candFile
+    if (-not $cand -or -not $cand.Enabled) { return }
+
+    $dbPath = Join-Path $V2rayNRoot 'guiConfigs\guiNDB.db'
+    $curStamp = Get-GuardFileStamp -Path $dbPath
+    if (-not $curStamp) { return }
+    if ($cand.DbStamp -and ($cand.DbStamp -eq $curStamp)) { return }
+
+    $syncScript = if ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot '10-sync-node-rule.ps1'))) {
+        Join-Path $PSScriptRoot '10-sync-node-rule.ps1'
+    }
+    else {
+        Join-Path $Root 'scripts\10-sync-node-rule.ps1'
+    }
+    if (-not (Test-Path -LiteralPath $syncScript)) { return }
+
+    try {
+        $psBin = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        if (-not (Test-Path -LiteralPath $psBin)) { $psBin = 'powershell.exe' }
+        & $psBin -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $syncScript -Root $Root -V2rayNRoot $V2rayNRoot -IncludeAllNodes | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            $script:repairedItems += 'candidates-auto-synced'
+        }
+        else {
+            $script:repairFailed = $true
+        }
+    }
+    catch {
+        $script:repairFailed = $true
+    }
 }
 
 function Get-CnPrefixes {
@@ -1951,7 +1879,7 @@ function Register-ZeroResidentEventTask([string]$ModeScriptPath, [string]$ExtraF
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>AI-Net-Guard v5.9.10 zero-resident network &amp; sleep-resume event handler (wakes on TUN/NIC connect/disconnect, boot, and standby resume; 0 MB idle RAM).</Description>
+    <Description>AI-Net-Guard v5.10.0 zero-resident network &amp; sleep-resume event handler (wakes on TUN/NIC connect/disconnect, boot, and standby resume; 0 MB idle RAM).</Description>
   </RegistrationInfo>
   <Triggers>
     <BootTrigger>
@@ -2189,7 +2117,7 @@ function Show-Status {
     else { 'stopped' }
 
     Write-Host ''
-    Write-Host '=== AI-Net-Guard v5.9.10 Status (read-only) ===' -ForegroundColor Cyan
+    Write-Host '=== AI-Net-Guard v5.10.0 Status (read-only) ===' -ForegroundColor Cyan
     Write-Host ('TUN : ' + $tunLabel + '   core : ' + $coreLabel)
     if (Test-Path -LiteralPath $protectedLockFile) {
         Write-Host '  Protected lock    : ACTIVE (backup\protected-lock.flag - Auto tasks keep CN direct disabled)' -ForegroundColor Yellow
@@ -2352,17 +2280,33 @@ function Show-Status {
     Write-Host ('  DNS leak-shield   : LLMNR={0}  mDNS={1}  SMHNR={2}' -f $(if ($llmnrOff) { 'off' } else { 'ON' }), $(if ($mdnsOff) { 'off' } else { 'ON' }), $(if ($smhnrOff) { 'off' } else { 'pending (auto-applies on next event or .\07-mode.ps1)' }))
     $cProps = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue
     $eProps = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -ErrorAction SilentlyContinue
-    $cPol = if ($cProps) { $cProps.WebRtcIPHandlingPolicy } else { $null }
-    $ePol = if ($eProps) { $eProps.WebRtcIPHandlingPolicy } else { $null }
     $cDoh = if ($cProps) { $cProps.DnsOverHttpsMode } else { $null }
     $eDoh = if ($eProps) { $eProps.DnsOverHttpsMode } else { $null }
+    $wrtcSt = Get-GuardBrowserWebRtcStatus -Root $Root
+    $chromeRow = @($wrtcSt.Rows | Where-Object { $_.Browser -eq 'Chrome' })[0]
+    $edgeRow = @($wrtcSt.Rows | Where-Object { $_.Browser -eq 'Edge' })[0]
     $wrtcFwOk = ($ruleStates.ContainsKey('AI-Guard-Block-WebRTC-UDP') -and $ruleStates['AI-Guard-Block-WebRTC-UDP'] -and
                  $ruleStates.ContainsKey('AI-Guard-Block-WebRTC-TCP') -and $ruleStates['AI-Guard-Block-WebRTC-TCP'])
-    $wrtcPolOk = ($cPol -eq 'disable_non_proxied_udp' -and $ePol -eq 'disable_non_proxied_udp')
+    $cPolOk = [bool]$chromeRow.Configured
+    $ePolOk = [bool]$edgeRow.Configured
+    $edgeApplied = ($edgeRow.Applicability -eq 'Applies')
+    $wrtcPolOk = ($cPolOk -and $ePolOk)
     $dohOffOk = ($cDoh -eq 'off' -and $eDoh -eq 'off')
-    $wrtcStatus = if ($wrtcFwOk -and $wrtcPolOk) { 'ACTIVE (FW+browser policy)' } elseif ($wrtcFwOk) { 'FW only (browser policy missing)' } elseif ($wrtcPolOk) { 'browser policy only (FW rules missing)' } else { 'MISSING - run 02-killswitch.ps1' }
-    $wrtcColor = if ($wrtcFwOk -and $wrtcPolOk) { 'Green' } elseif ($wrtcFwOk -or $wrtcPolOk) { 'Yellow' } else { 'Red' }
+    # Edge's WebRtcLocalhostIpHandling is not applied to a Microsoft-account profile, so
+    # "configured" must never be reported as "protection active" for that browser.
+    $wrtcStatus = if ($wrtcFwOk -and $cPolOk -and $edgeApplied) { 'ACTIVE (FW + Chrome policy + Edge policy applied)' }
+                  elseif ($wrtcFwOk -and $cPolOk) { 'FW + Chrome policy; Edge policy configured but NOT applied to this profile' }
+                  elseif ($wrtcFwOk) { 'FW only (browser policy missing)' }
+                  elseif ($wrtcPolOk) { 'browser policy only (FW rules missing)' }
+                  else { 'MISSING - run 02-killswitch.ps1' }
+    $wrtcColor = if ($wrtcFwOk -and $cPolOk -and $edgeApplied) { 'Green' } elseif ($wrtcFwOk -or $wrtcPolOk) { 'Yellow' } else { 'Red' }
     Write-Host ('  WebRTC leak-shield: {0}  BrowserDoH={1}' -f $wrtcStatus, $(if ($dohOffOk) { 'off' } else { 'default' })) -ForegroundColor $wrtcColor
+    if ($chromeRow.LegacyPresent -or $edgeRow.LegacyPresent) {
+        Write-Host ('  WebRTC policy    : UNKNOWN legacy value ' + $GuardBrowserPolicy.LegacyWebRtcName + ' still present - re-run 07-mode.ps1') -ForegroundColor Yellow
+    }
+    foreach ($conf in @($wrtcSt.Conflicts)) {
+        Write-Host ('  WebRTC conflict  : ' + $conf.Key + ' ' + $conf.Name + ' = ' + $conf.Detail + ' (read-only, not modified)') -ForegroundColor Yellow
+    }
 
     $v4pol = Get-NetPrefixPolicy -ErrorAction SilentlyContinue | Where-Object { $_.Prefix -eq '::ffff:0:0/96' } | Select-Object -First 1
     $v6pol = Get-NetPrefixPolicy -ErrorAction SilentlyContinue | Where-Object { $_.Prefix -eq '::/0' } | Select-Object -First 1
@@ -2409,13 +2353,16 @@ function Show-Status {
             Write-Host ('  WARNING: HKCU system proxy is ON (' + $ie.ProxyServer + ') while proxy core is stopped! Run .\07-mode.ps1 to auto-clear dead proxy.') -ForegroundColor Red
         }
         else {
-            Write-Host ('  NOTE: HKCU system proxy is ON (' + $ie.ProxyServer + '). Turn off system proxy in v2rayN if you want TUN toggle alone to control all proxy access.') -ForegroundColor Yellow
+            Write-Host ('  system proxy      : ON (' + $ie.ProxyServer + ', default auto-system-proxy mode)') -ForegroundColor Green
         }
+    }
+    elseif ($coreProcs.Count -gt 0) {
+        Write-Host '  system proxy      : OFF (ProxyEnable=0; enable auto system proxy if using chained/residential nodes)' -ForegroundColor Yellow
     }
 }
 
 function Invoke-UpgradeV54 {
-    Say '[+] upgrading live installation in-place to AI-Net-Guard v5.9.10 (zero-resident + multi-core + SMHNR-off + sleep-resume)...'
+    Say '[+] upgrading live installation in-place to AI-Net-Guard v5.10.0 (zero-resident + multi-core + SMHNR-off + sleep-resume)...'
 
     # 1. Backfill new rollback fields into existing DNS baseline JSON without altering original values
     $bf = Join-Path $Root 'backup\baseline.json'
@@ -2530,7 +2477,7 @@ if ($Status) {
 
 $scriptExitCode = 0
 $handledEarly = $false
-$modeWriteLock = Enter-GuardWriteLock -TimeoutMs 30000
+$modeWriteLock = Enter-GuardWriteLock -TimeoutMs 90000
 try {
     # Security boundary (#03): re-read policy inside the cross-process write lock so every
     # mutating decision observes the latest committed guard-policy.json.
@@ -2955,6 +2902,9 @@ function Ensure-Guard {
 
     # 3c. hands-free multi-core automatic node sync (<0.3 ms 0-CIM fast path when config.json is unchanged)
     Sync-NodeRuleFast -Analysis $analysis -ForceDomainRefresh:$script:PhysicalNetworkChanged
+
+    # 3c-2. auto-refresh opt-in candidate node whitelist if v2rayN guiNDB.db changed (0 ms when unchanged)
+    Sync-CandidateNodesIfDbDrifted
 
     # 3d. multi-core dynamic TUN interface rule (e.g. singbox_tun / mihomo_tun / xray_tun)
     # Also enforce TUN-only LocalAddress scope AND explicit AI-Guard-Block-PhysicalIP-On-TUN
@@ -3551,7 +3501,7 @@ function Ensure-Guard {
 
             if (Set-WebRtcPolicy -Enable $true) {
                 $script:repairedItems += 'WebRTC-policy'
-                Say '    repaired: Chromium WebRtcIPHandlingPolicy = disable_non_proxied_udp'
+                Say ('    repaired: Chrome ' + $GuardBrowserPolicy.ChromeWebRtcName + ' / Edge ' + $GuardBrowserPolicy.EdgeWebRtcName + ' = ' + $GuardBrowserPolicy.WebRtcValue)
             }
 
             # Port-independent browser shield: BLOCK all UDP from chrome.exe/msedge.exe on the
@@ -3616,7 +3566,7 @@ function Ensure-Guard {
             }
             if (Set-WebRtcPolicy -Enable $false) {
                 $script:repairedItems += 'WebRTC-policy-removed(policy)'
-                Say '    enforced policy: Chromium WebRtcIPHandlingPolicy removed (BlockWebRtcLeak=false)'
+                Say ('    enforced policy: Chrome ' + $GuardBrowserPolicy.ChromeWebRtcName + ' / Edge ' + $GuardBrowserPolicy.EdgeWebRtcName + ' removed (BlockWebRtcLeak=false)')
             }
         }
     }

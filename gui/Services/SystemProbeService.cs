@@ -282,6 +282,7 @@ namespace AiNetGuard.Gui.Services
                     PreferIpv4Prefix = snap.PreferIpv4Active,
                     ZeroResidentMonitor = snap.ZeroResidentTaskReady,
                     AutoNodeSync = true,
+                    AutoSystemProxy = true,
                     AutoHealStaleProxy = true,
                     DomesticNtp = snap.DomesticNtpActive,
                     HardenInstallAcl = snap.AclLocked

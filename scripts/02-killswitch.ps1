@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.10 - step 2: static default-deny firewall + CN & TUN allowlist.
+    AI-Net-Guard v5.10.0 - step 2: static default-deny firewall + CN & TUN allowlist.
 
 .DESCRIPTION
     Configures Windows Defender Firewall for the v5.1 zero-switch static guard:
@@ -93,6 +93,16 @@ if (-not $libCommonKs) {
 }
 . $libCommonKs
 
+$libBrowserKs = ''
+foreach ($cand in @((Join-Path $PSScriptRoot 'lib-browser-policy.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-browser-policy.ps1'), (Join-Path $Root 'lib-browser-policy.ps1'))) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libBrowserKs = $cand; break }
+}
+if (-not $libBrowserKs) {
+    Write-Host '[!] lib-browser-policy.ps1 missing - cannot write the Chrome/Edge WebRTC policy names' -ForegroundColor Red
+    exit 1
+}
+. $libBrowserKs
+
 function Assert-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $p = New-Object Security.Principal.WindowsPrincipal($id)
@@ -107,105 +117,14 @@ function Write-Warn($text) { Write-Host ('[!] ' + $text) -ForegroundColor Yellow
 function Get-NodeEndpoint {
     param($Cfg)
     if (-not $Cfg -or -not $Cfg.outbounds) { throw 'no outbounds found in config.json' }
-
-    # 1. Xray schema (outbounds[].protocol)
-    $n = $Cfg.outbounds | Where-Object { $_.protocol -in @('vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'wireguard', 'socks', 'http') } | Select-Object -First 1
-    if ($n) {
-        $addr = [string]$n.settings.address
-        $port = [string]$n.settings.port
-        if (-not $addr -and $n.settings.vnext) {
-            $addr = [string]$n.settings.vnext[0].address
-            $port = [string]$n.settings.vnext[0].port
-        }
-        if (-not $addr -and $n.settings.servers) {
-            $addr = [string]$n.settings.servers[0].address
-            $port = [string]$n.settings.servers[0].port
-        }
-        if (-not $addr -and $n.settings.peers) {
-            $ep = [string]$n.settings.peers[0].endpoint
-            if ($ep -match '^(.+):(\d+)$') { $addr = $matches[1].Trim('[', ']'); $port = $matches[2] }
-        }
-        if (-not $addr) { throw ('cannot find node address in outbound "' + $n.tag + '" (' + $n.protocol + ')') }
-        $net = [string]$n.streamSettings.network
-        $proto = [string]$n.protocol
-        $alpn = @()
-        try { if ($n.streamSettings.tlsSettings.alpn) { $alpn += @($n.streamSettings.tlsSettings.alpn) } } catch { }
-        try { if ($n.streamSettings.realitySettings.alpn) { $alpn += @($n.streamSettings.realitySettings.alpn) } } catch { }
-        $isUdp = ($net -match '(?i)quic|kcp|hysteria|wireguard' -or $proto -match '(?i)hysteria|wireguard' -or ($alpn -contains 'h3'))
-        $uPorts = if ($isUdp) { if ($net -match '(?i)kcp') { @('1-65535') } else { @($pt = $port; $pt) } } else { @() }
-        return [pscustomobject]@{
-            CoreType = 'xray'
-            Address  = $addr
-            Port     = $port
-            TcpPorts = @($port)
-            UdpPorts = $uPorts
-            Network  = $net
-            Protocol = $proto
-        }
-    }
-
-    # 2. sing-box schema (outbounds[].type, e.g. Hysteria2 / TUIC / WireGuard / VLESS / AnyTLS)
-    $sList = @($Cfg.outbounds | Where-Object { $_.type -in @('hysteria2', 'hysteria', 'tuic', 'vless', 'vmess', 'trojan', 'shadowsocks', 'wireguard', 'anytls', 'socks', 'http') })
-    if ($sList.Count -gt 0) {
-        $s = $sList[0]
-        $addrs = @()
-        $ports = @()
-        $tPorts = @()
-        $isUdp = $false
-        foreach ($item in $sList) {
-            $ia = [string]$item.server
-            $ipList = @()
-            if ($item.server_port) { $ipList += ([string]$item.server_port) }
-            if ($item.server_ports) {
-                foreach ($sp in @($item.server_ports)) {
-                    $norm = ([string]$sp).Replace(':', '-').Trim()
-                    if ($norm) { $ipList += $norm }
-                }
-            }
-            if (-not $ia -and $item.peers) {
-                $ia = [string]$item.peers[0].server
-                if ($item.peers[0].server_port) { $ipList += ([string]$item.peers[0].server_port) }
-            }
-            if ($ia) { $addrs += $ia }
-            $ipList = @($ipList | Where-Object { $_ } | Select-Object -Unique)
-            if ($ipList.Count -gt 0) {
-                $ports += $ipList
-                $pType = [string]$item.type
-                $pNet = if ($item.transport -and $item.transport.type) { [string]$item.transport.type } else { $pType }
-                $pAlpn = @()
-                try { if ($item.tls -and $item.tls.alpn) { $pAlpn += @($item.tls.alpn) } } catch { }
-                if (($pType -in @('hysteria2', 'hysteria', 'tuic', 'wireguard')) -or ($pNet -match '(?i)quic') -or ($pAlpn -contains 'h3')) {
-                    $isUdp = $true
-                }
-                if ($pType -in @('hysteria2', 'hysteria', 'tuic', 'wireguard')) { $tPorts += $ipList[0] }
-                else { $tPorts += $ipList }
-            }
-        }
-        $addrs = @($addrs | Where-Object { $_ } | Select-Object -Unique)
-        $ports = @($ports | Where-Object { $_ } | Select-Object -Unique)
-        $tPorts = @($tPorts | Where-Object { $_ } | Select-Object -Unique)
-        if ($addrs.Count -eq 0 -or $ports.Count -eq 0) { throw ('cannot find node address/port in sing-box outbound "' + $s.tag + '"') }
-        $proto = [string]$s.type
-        $net = if ($s.transport -and $s.transport.type) { [string]$s.transport.type } else { $proto }
-        $uPorts = if ($isUdp) { $ports } else { @() }
-        return [pscustomobject]@{
-            CoreType  = 'sing-box'
-            Address   = $addrs[0]
-            Addresses = $addrs
-            Port      = $tPorts[0]
-            TcpPorts  = $tPorts
-            UdpPorts  = $uPorts
-            Network   = $net
-            Protocol  = $proto
-        }
-    }
-
-    throw 'no supported proxy outbound found in config.json'
+    $ep = Get-GuardProxyConfigEndpoints -Cfg $Cfg
+    if (-not $ep) { throw 'no supported proxy outbound found in config.json' }
+    return $ep
 }
 
 Assert-Admin
 
-$ksWriteLock = Enter-GuardWriteLock -TimeoutMs 30000
+$ksWriteLock = Enter-GuardWriteLock -TimeoutMs 120000
 try {
 
 $BackupDir = Join-Path $Root 'backup'
@@ -870,13 +789,7 @@ if (-not $SkipWebRtcBlock -and $physicalAll.Count -gt 0) {
     }
 
     try {
-        $cPolKey = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
-        $ePolKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
-        if (-not (Test-Path -LiteralPath $cPolKey)) { New-Item -Path $cPolKey -Force | Out-Null }
-        New-ItemProperty -Path $cPolKey -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-        if (-not (Test-Path -LiteralPath $ePolKey)) { New-Item -Path $ePolKey -Force | Out-Null }
-        New-ItemProperty -Path $ePolKey -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-        New-ItemProperty -Path $ePolKey -Name 'WebRtcLocalhostIpHandling' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
+        Set-GuardBrowserWebRtcPolicy -Root $Root | Out-Null
     } catch { }
 }
 
