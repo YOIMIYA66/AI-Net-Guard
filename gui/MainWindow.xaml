@@ -326,16 +326,82 @@
         <!-- ==================== ROW 4: BOTTOM STICKY ACTION BAR ==================== -->
         <Border Grid.Row="4" Background="#FFFFFF" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,1,0,0">
             <StackPanel>
-                <ProgressBar x:Name="BusyProgressBar"
-                             Height="3"
-                             Minimum="0"
-                             Maximum="100"
-                             Value="0"
-                             IsIndeterminate="False"
-                             Foreground="{StaticResource AccentBrush}"
-                             Background="#E5E7EB"
-                             BorderThickness="0"
-                             Visibility="Collapsed"/>
+                <!-- Dedicated Execution Progress Strip (collapsed when idle, 0 overhead) -->
+                <Border x:Name="BusyProgressPanel"
+                        Visibility="Collapsed"
+                        Background="#F8FAFC"
+                        BorderBrush="{StaticResource CardBorderBrush}"
+                        BorderThickness="0,0,0,1"
+                        Padding="18,8,18,10">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="BusyProgressDot" Width="7" Height="7" Fill="{StaticResource AccentBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="BusyProgressStageText"
+                                           Text="正在执行..."
+                                           FontSize="12"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <TextBlock x:Name="BusyProgressMetaText"
+                                       Grid.Column="1"
+                                       Text="0% · 00:00"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       FontFamily="Consolas, Microsoft YaHei UI"
+                                       Foreground="{StaticResource AccentBrush}"
+                                       Margin="12,0,0,0"
+                                       VerticalAlignment="Center"/>
+                        </Grid>
+                        <Border Height="7" CornerRadius="3.5" Background="#E2E8F0" ClipToBounds="True">
+                            <ProgressBar x:Name="BusyProgressBar"
+                                         Height="7"
+                                         Minimum="0"
+                                         Maximum="100"
+                                         Value="0"
+                                         IsIndeterminate="False"
+                                         Foreground="{StaticResource AccentBrush}"
+                                         Background="Transparent"
+                                         BorderThickness="0">
+                                <ProgressBar.Template>
+                                    <ControlTemplate TargetType="ProgressBar">
+                                        <Grid x:Name="TemplateRoot" SnapsToDevicePixels="True">
+                                            <Border x:Name="PART_Track"
+                                                    Background="{TemplateBinding Background}"
+                                                    CornerRadius="3.5"/>
+                                            <Grid x:Name="PART_Indicator"
+                                                  HorizontalAlignment="Left"
+                                                  ClipToBounds="True">
+                                                <Border x:Name="IndicatorFill"
+                                                        Background="{TemplateBinding Foreground}"
+                                                        CornerRadius="3.5"/>
+                                                <Border x:Name="PART_GlowRect"
+                                                        Width="90"
+                                                        HorizontalAlignment="Left"
+                                                        CornerRadius="3.5"
+                                                        Visibility="Collapsed"
+                                                        Opacity="0.55"
+                                                        Background="#FFFFFF"/>
+                                            </Grid>
+                                        </Grid>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsIndeterminate" Value="True">
+                                                <Setter TargetName="PART_GlowRect" Property="Visibility" Value="Visible"/>
+                                                <Setter TargetName="IndicatorFill" Property="Opacity" Value="0.35"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ProgressBar.Template>
+                            </ProgressBar>
+                        </Border>
+                    </StackPanel>
+                </Border>
                 <Grid Margin="18,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>

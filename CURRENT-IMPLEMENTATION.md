@@ -1001,8 +1001,10 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
    - 节点同步、候选节点刷新、系统代理一键切换等 GUI 按钮统一接入 `AppendLog` 以展示等待状态。
 2. **脚本写锁超时对齐（`scripts/lib-guard-common.ps1`、`scripts/02-killswitch.ps1`、`scripts/07-mode.ps1`、`scripts/09-rollback.ps1`、`scripts/10-sync-node-rule.ps1`、`scripts/14-apply-policy.ps1`）**：
    - 前台脚本与共享默认值提升至 `120000` ms，后台事件脚本 `07-mode.ps1` 提升至 `90000` ms，策略标志快写提升至 `30000` ms。
-3. **候选节点域名并行 DoH 解析与进度日志（`scripts/10-sync-node-rule.ps1`）**：
-   - 将 `Get-V2rayNCandidateNodes` 的域名解析由串行逐条请求改为在同一次 Python 只读查询中以 12 并发 `ThreadPoolExecutor` 直连 `https://223.5.5.5/resolve` 并行解析（失败域名仍保留 PowerShell `Resolve-NodeDomainSafe` 兜底及公网 IP 校验），36 个候选域名耗时从约 72 秒降至约 6.5 秒，并输出分阶段进度日志，消除 GUI 刷新候选节点“假卡死”观感。
-4. **GUI 底部原生进度条与阶段计时指示（`gui/MainWindow.xaml`、`gui/MainWindow.xaml.cs`）**：
-   - 底部操作栏顶边新增 3 px 原生 WPF `BusyProgressBar`（空闲自动折叠、零常驻开销；执行期间自动支持滚动不确定态与按日志阶段推进的 0%–100% 确定进度），状态胶囊同步展示当前阶段名称、百分比与实时已用秒数。
+3. **候选节点域名并行 DoH 解析与实时流式日志（`scripts/10-sync-node-rule.ps1`、`scripts/14-apply-policy.ps1`）**：
+   - 将 `Get-V2rayNCandidateNodes` 的域名解析由串行逐条请求改为在同一次 Python 只读查询中以 12 并发 `ThreadPoolExecutor` 直连 `https://223.5.5.5/resolve` 并行解析（失败域名仍保留 PowerShell `Resolve-NodeDomainSafe` 兜底及公网 IP 校验），36 个候选域名耗时从约 72 秒降至 6.45 秒，并输出分阶段进度日志。
+   - `14-apply-policy.ps1` 的 `-SyncNodeOnly` / `-SyncCandidateNodes` 改为同进程直接调用 `10-sync-node-rule.ps1`，消除嵌套子进程 4 KB 管道缓冲与二次冷启动开销，确保控制台与进度条实时逐行推进。
+4. **GUI 底部独立执行进度条与严格生命周期（`gui/MainWindow.xaml`、`gui/MainWindow.xaml.cs`）**：
+   - 底部操作栏上方新增独立可折叠执行进度区 `BusyProgressPanel`（空闲零开销折叠；执行时展示完整阶段标题、右侧等宽 `百分比 · mm:ss` 计时与 7 px 扁平圆角 `BusyProgressBar` 平滑动画），为全部 8 类 GUI 操作映射真实日志里程碑（仅等待后台写锁时切换不确定态），移除不准确的“约需 25 秒”固定预估。
+   - 新增 `CompleteBusyTask`，在任何完成/异常弹窗打开前立即停表并定格 100%（按成功/警告/异常着色），彻底杜绝弹窗停留期间加载条与计时器继续累加；WPF 冒烟测试新增第 9 项进度条生命周期验证与 `gui-preview-busy.png` 视觉渲染。
 5. **版本升级至 `v5.10.0` 并补齐单测与发布说明（`docs/releases/v5.10.0.md`、`tests/test-system-proxy-and-chain.ps1`）**。

@@ -356,8 +356,10 @@ try {
     Assert-True ($sync10Text -match 'candidate scan complete:') '10-sync-node-rule.ps1 emits progress logs during candidate refresh'
 
     $mainXamlText = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\MainWindow.xaml'), [System.Text.Encoding]::UTF8)
-    Assert-True ($mainXamlText -match 'x:Name="BusyProgressBar"') 'MainWindow.xaml defines BusyProgressBar in footer action bar'
-    Assert-True ($mainCsText -match 'UpdateBusyProgressFromLog' -and $mainCsText -match 'RenderBusyStatusPill') 'MainWindow.xaml.cs drives determinate/indeterminate progress bar and elapsed timer from log milestones'
+    Assert-True ($mainXamlText -match 'x:Name="BusyProgressPanel"' -and $mainXamlText -match 'x:Name="BusyProgressBar"') 'MainWindow.xaml defines dedicated BusyProgressPanel and BusyProgressBar in footer'
+    Assert-True ($mainCsText -match 'UpdateBusyProgressFromLog' -and $mainCsText -match 'CompleteBusyTask' -and $mainCsText -match 'RenderBusyProgressUi') 'MainWindow.xaml.cs drives progress strip, stage milestones, and timer freeze on completion'
+    Assert-True ($mainCsText -notmatch '\u7ea6\u9700\s*25') 'MainWindow.xaml.cs avoids inaccurate fixed 25s regression ETA'
+    Assert-True ($applyText -match '& \(Get-PolicyScriptPath ''10-sync-node-rule\.ps1''\) -Root \$Root -V2rayNRoot \$V2rayNRoot -IncludeAllNodes') '14-apply-policy.ps1 runs 10-sync-node-rule.ps1 -IncludeAllNodes in-process for live log streaming'
 }
 finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

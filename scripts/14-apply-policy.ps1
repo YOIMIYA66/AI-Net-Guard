@@ -429,19 +429,29 @@ if (-not $psExe -or -not (Test-Path -LiteralPath $psExe)) {
 
 if ($applyExitCode -eq 0 -and $SyncNodeOnly) {
     Write-Step 'forcing immediate proxy node & port sync'
-    & $psExe -NoProfile -ExecutionPolicy Bypass -File (Get-PolicyScriptPath '10-sync-node-rule.ps1') -Root $Root -V2rayNRoot $V2rayNRoot
-    $applyExitCode = $LASTEXITCODE
-    if ($applyExitCode -eq 0) {
-        $applyExitCode = -1
+    try {
+        $global:LASTEXITCODE = 0
+        & (Get-PolicyScriptPath '10-sync-node-rule.ps1') -Root $Root -V2rayNRoot $V2rayNRoot
+        $syncRc = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        $applyExitCode = if ($syncRc -eq 0) { -1 } else { $syncRc }
+    }
+    catch {
+        Write-Err ('proxy node sync failed: ' + $_.Exception.Message)
+        $applyExitCode = 1
     }
 }
 
 if ($applyExitCode -eq 0 -and $SyncCandidateNodes) {
     Write-Step 'scanning v2rayN database and refreshing candidate node whitelist'
-    & $psExe -NoProfile -ExecutionPolicy Bypass -File (Get-PolicyScriptPath '10-sync-node-rule.ps1') -Root $Root -V2rayNRoot $V2rayNRoot -IncludeAllNodes
-    $applyExitCode = $LASTEXITCODE
-    if ($applyExitCode -eq 0) {
-        $applyExitCode = -1
+    try {
+        $global:LASTEXITCODE = 0
+        & (Get-PolicyScriptPath '10-sync-node-rule.ps1') -Root $Root -V2rayNRoot $V2rayNRoot -IncludeAllNodes
+        $syncRc = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        $applyExitCode = if ($syncRc -eq 0) { -1 } else { $syncRc }
+    }
+    catch {
+        Write-Err ('candidate node refresh failed: ' + $_.Exception.Message)
+        $applyExitCode = 1
     }
 }
 

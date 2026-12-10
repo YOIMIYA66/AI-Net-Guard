@@ -460,6 +460,7 @@ foreach ($candRel in @('bin\xray\xray.exe', 'bin\sing_box\sing-box.exe', 'bin\mi
     }
 }
 
+Write-Host '[+] loading active firewall rules...' -ForegroundColor Cyan
 $tcpRule = Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-Node-TCP' -ErrorAction SilentlyContinue | Select-Object -First 1
 $tcpPorts = @($baseTcpPorts) + @($ExtraTcpPorts)
 if ($tcpRule -and -not $ReplacePorts) {
@@ -872,6 +873,9 @@ try {
             $_.Name -notmatch '(?i)tun|loopback|xray|singbox|mihomo'
         } | Select-Object -ExpandProperty Name)
         if ($physAliases.Count -gt 0) {
+            if ($IncludeAllNodes) {
+                Write-Host '[+] refreshing physical-NIC foreign block exemptions...' -ForegroundColor Cyan
+            }
             if (Sync-ForeignPhysicalBlockRule -Root $Root -PhysicalAliases $physAliases -NodeIps $foreignNodeIps `
                 -AllowCnDirect $allowCn -AllowLan $allowLan -AllowNcsi $allowNcsi -BlockPhysicalIpv6 $blockPhysIpv6) {
                 Write-Host '[+] AI-Guard-Block-Foreign-Physical updated for new node/policy' -ForegroundColor Green
