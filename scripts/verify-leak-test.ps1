@@ -23,6 +23,16 @@ $script:HardFail = 0
 $script:Unresolved = 0
 $script:ConnFail = 0
 
+# Chrome / Edge policy names come from the shared library; a local copy is how an unknown
+# policy name reached chrome://policy in the first place.
+$libBrowserLeak = Join-Path $(if ($PSScriptRoot) { $PSScriptRoot } else { (Split-Path -Parent $PSCommandPath) }) 'lib-browser-policy.ps1'
+if (-not (Test-Path -LiteralPath $libBrowserLeak)) {
+    Write-Host '[FAIL] lib-browser-policy.ps1 is missing next to this script - cannot judge the browser policies' -ForegroundColor Red
+    Write-Host ('       expected: ' + $libBrowserLeak) -ForegroundColor Red
+    exit 1
+}
+. $libBrowserLeak
+
 Write-Host '===============================================================================' -ForegroundColor Cyan
 Write-Host '               AI-Net-Guard Post-Optimization Leak & Health Test               ' -ForegroundColor Cyan
 Write-Host '===============================================================================' -ForegroundColor Cyan
@@ -50,12 +60,30 @@ if ($wrtcUdp -and $wrtcUdp.Enabled -eq 'True' -and $wrtcTcp -and $wrtcTcp.Enable
     Write-Host '[FAIL] WebRTC block rules AI-Guard-Block-WebRTC-(LocalIP-)UDP/TCP missing or disabled!' -ForegroundColor Red
 }
 
-$cWrtc = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
-$eWrtc = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
-if ($cWrtc -eq 'disable_non_proxied_udp' -and $eWrtc -eq 'disable_non_proxied_udp') {
-    Write-Host '[PASS] Chromium WebRTC policy active (Chrome+Edge: disable_non_proxied_udp)' -ForegroundColor Green
+$wrtcStatus = Get-GuardBrowserWebRtcStatus
+$chromeRow = @($wrtcStatus.Rows | Where-Object { $_.Browser -eq 'Chrome' })[0]
+$edgeRow = @($wrtcStatus.Rows | Where-Object { $_.Browser -eq 'Edge' })[0]
+if ($chromeRow.Configured) {
+    Write-Host ('[PASS] Chrome ' + $chromeRow.PolicyName + ' = ' + $chromeRow.ConfiguredValue + ' (registry configured; browser effect is confirmed in chrome://policy)') -ForegroundColor Green
 } else {
-    Write-Host ('[WARN] Chromium WebRtcIPHandlingPolicy incomplete (Chrome=' + $cWrtc + ', Edge=' + $eWrtc + ')') -ForegroundColor Yellow
+    Write-Host ('[WARN] Chrome ' + $chromeRow.PolicyName + ' not configured (value=' + $chromeRow.ConfiguredValue + ')') -ForegroundColor Yellow
+}
+if ($edgeRow.Configured) {
+    if ($edgeRow.Applicability -eq 'Applies') {
+        Write-Host ('[PASS] Edge ' + $edgeRow.PolicyName + ' = ' + $edgeRow.ConfiguredValue + ' (registry configured; browser effect is confirmed in edge://policy)') -ForegroundColor Green
+    }
+    else {
+        Write-Host ('[WARN] Edge ' + $edgeRow.PolicyName + ' is configured but NOT applied: ' + $edgeRow.ApplicabilityNote) -ForegroundColor Yellow
+        Write-Host '       Edge WebRTC on this profile is protected only by the firewall STUN/TURN block, not by browser policy.' -ForegroundColor Yellow
+    }
+} else {
+    Write-Host ('[WARN] Edge ' + $edgeRow.PolicyName + ' not configured (value=' + $edgeRow.ConfiguredValue + ')') -ForegroundColor Yellow
+}
+if ($chromeRow.LegacyPresent -or $edgeRow.LegacyPresent) {
+    Write-Host ('[WARN] unknown policy name ' + $GuardBrowserPolicy.LegacyWebRtcName + ' is still present - re-run 07-mode.ps1 or 14-apply-policy.ps1') -ForegroundColor Yellow
+}
+foreach ($conf in @($wrtcStatus.Conflicts)) {
+    Write-Host ('[WARN] WebRTC override detected (read-only, not modified): ' + $conf.Key + ' ' + $conf.Name + ' = ' + $conf.Detail) -ForegroundColor Yellow
 }
 
 $cDoh = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue).DnsOverHttpsMode

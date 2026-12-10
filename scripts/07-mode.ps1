@@ -208,6 +208,18 @@ if (-not $libStun) {
 $stunPorts = @(Get-StunGuardPortStrings)
 $webrtcPorts = @($stunPorts)
 
+$libBrowserMode = ''
+$browserCandidates = @((Join-Path $Root 'scripts\lib-browser-policy.ps1'), (Join-Path $Root 'lib-browser-policy.ps1'))
+if ($PSScriptRoot) { $browserCandidates = @((Join-Path $PSScriptRoot 'lib-browser-policy.ps1')) + $browserCandidates }
+foreach ($cand in $browserCandidates) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libBrowserMode = $cand; break }
+}
+if (-not $libBrowserMode) {
+    Write-Host '[!] lib-browser-policy.ps1 missing - cannot write the Chrome/Edge WebRTC policy names' -ForegroundColor Red
+    exit 1
+}
+. $libBrowserMode
+
 # ---------------------------------------------------------------- helpers (zero-CIM fast primitives)
 function Write-MonitorLog([string]$msg) {
     try {
@@ -1674,46 +1686,16 @@ function Set-SmhnrHardening {
 }
 
 function Set-WebRtcPolicy {
-    param([bool]$Enable = $true)
-    $changed = $false
+    param([bool]$Enable = $true, $BackupObject = $null)
     try {
-        $cPol = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
-        $ePol = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
         if ($Enable) {
-            $curC = (Get-ItemProperty -LiteralPath $cPol -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
-            if ($curC -ne 'disable_non_proxied_udp') {
-                if (-not (Test-Path -LiteralPath $cPol)) { New-Item -Path $cPol -Force | Out-Null }
-                New-ItemProperty -Path $cPol -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-                $changed = $true
-            }
-            $ep = Get-ItemProperty -LiteralPath $ePol -ErrorAction SilentlyContinue
-            if (-not $ep -or $ep.WebRtcIPHandlingPolicy -ne 'disable_non_proxied_udp' -or $ep.WebRtcLocalhostIpHandling -ne 'disable_non_proxied_udp') {
-                if (-not (Test-Path -LiteralPath $ePol)) { New-Item -Path $ePol -Force | Out-Null }
-                New-ItemProperty -Path $ePol -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $ePol -Name 'WebRtcLocalhostIpHandling' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-                $changed = $true
-            }
+            $changed = @(Set-GuardBrowserWebRtcPolicy -Root $Root)
+            return ($changed.Count -gt 0)
         }
-        else {
-            if (Test-Path -LiteralPath $cPol) {
-                $curC = (Get-ItemProperty -LiteralPath $cPol -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
-                if ($null -ne $curC) {
-                    Remove-ItemProperty -Path $cPol -Name 'WebRtcIPHandlingPolicy' -ErrorAction SilentlyContinue
-                    $changed = $true
-                }
-            }
-            if (Test-Path -LiteralPath $ePol) {
-                $ep = Get-ItemProperty -LiteralPath $ePol -ErrorAction SilentlyContinue
-                if ($ep -and ($null -ne $ep.WebRtcIPHandlingPolicy -or $null -ne $ep.WebRtcLocalhostIpHandling)) {
-                    Remove-ItemProperty -Path $ePol -Name 'WebRtcIPHandlingPolicy' -ErrorAction SilentlyContinue
-                    Remove-ItemProperty -Path $ePol -Name 'WebRtcLocalhostIpHandling' -ErrorAction SilentlyContinue
-                    $changed = $true
-                }
-            }
-        }
+        $res = Remove-GuardBrowserWebRtcPolicy -Root $Root -BackupObject $BackupObject
+        return (@($res.Changed).Count -gt 0)
     }
-    catch { }
-    return $changed
+    catch { return $false }
 }
 
 function Set-BrowserDohPolicy {
@@ -2255,17 +2237,33 @@ function Show-Status {
     Write-Host ('  DNS leak-shield   : LLMNR={0}  mDNS={1}  SMHNR={2}' -f $(if ($llmnrOff) { 'off' } else { 'ON' }), $(if ($mdnsOff) { 'off' } else { 'ON' }), $(if ($smhnrOff) { 'off' } else { 'pending (auto-applies on next event or .\07-mode.ps1)' }))
     $cProps = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue
     $eProps = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -ErrorAction SilentlyContinue
-    $cPol = if ($cProps) { $cProps.WebRtcIPHandlingPolicy } else { $null }
-    $ePol = if ($eProps) { $eProps.WebRtcIPHandlingPolicy } else { $null }
     $cDoh = if ($cProps) { $cProps.DnsOverHttpsMode } else { $null }
     $eDoh = if ($eProps) { $eProps.DnsOverHttpsMode } else { $null }
+    $wrtcSt = Get-GuardBrowserWebRtcStatus -Root $Root
+    $chromeRow = @($wrtcSt.Rows | Where-Object { $_.Browser -eq 'Chrome' })[0]
+    $edgeRow = @($wrtcSt.Rows | Where-Object { $_.Browser -eq 'Edge' })[0]
     $wrtcFwOk = ($ruleStates.ContainsKey('AI-Guard-Block-WebRTC-UDP') -and $ruleStates['AI-Guard-Block-WebRTC-UDP'] -and
                  $ruleStates.ContainsKey('AI-Guard-Block-WebRTC-TCP') -and $ruleStates['AI-Guard-Block-WebRTC-TCP'])
-    $wrtcPolOk = ($cPol -eq 'disable_non_proxied_udp' -and $ePol -eq 'disable_non_proxied_udp')
+    $cPolOk = [bool]$chromeRow.Configured
+    $ePolOk = [bool]$edgeRow.Configured
+    $edgeApplied = ($edgeRow.Applicability -eq 'Applies')
+    $wrtcPolOk = ($cPolOk -and $ePolOk)
     $dohOffOk = ($cDoh -eq 'off' -and $eDoh -eq 'off')
-    $wrtcStatus = if ($wrtcFwOk -and $wrtcPolOk) { 'ACTIVE (FW+browser policy)' } elseif ($wrtcFwOk) { 'FW only (browser policy missing)' } elseif ($wrtcPolOk) { 'browser policy only (FW rules missing)' } else { 'MISSING - run 02-killswitch.ps1' }
-    $wrtcColor = if ($wrtcFwOk -and $wrtcPolOk) { 'Green' } elseif ($wrtcFwOk -or $wrtcPolOk) { 'Yellow' } else { 'Red' }
+    # Edge's WebRtcLocalhostIpHandling is not applied to a Microsoft-account profile, so
+    # "configured" must never be reported as "protection active" for that browser.
+    $wrtcStatus = if ($wrtcFwOk -and $cPolOk -and $edgeApplied) { 'ACTIVE (FW + Chrome policy + Edge policy applied)' }
+                  elseif ($wrtcFwOk -and $cPolOk) { 'FW + Chrome policy; Edge policy configured but NOT applied to this profile' }
+                  elseif ($wrtcFwOk) { 'FW only (browser policy missing)' }
+                  elseif ($wrtcPolOk) { 'browser policy only (FW rules missing)' }
+                  else { 'MISSING - run 02-killswitch.ps1' }
+    $wrtcColor = if ($wrtcFwOk -and $cPolOk -and $edgeApplied) { 'Green' } elseif ($wrtcFwOk -or $wrtcPolOk) { 'Yellow' } else { 'Red' }
     Write-Host ('  WebRTC leak-shield: {0}  BrowserDoH={1}' -f $wrtcStatus, $(if ($dohOffOk) { 'off' } else { 'default' })) -ForegroundColor $wrtcColor
+    if ($chromeRow.LegacyPresent -or $edgeRow.LegacyPresent) {
+        Write-Host ('  WebRTC policy    : UNKNOWN legacy value ' + $GuardBrowserPolicy.LegacyWebRtcName + ' still present - re-run 07-mode.ps1') -ForegroundColor Yellow
+    }
+    foreach ($conf in @($wrtcSt.Conflicts)) {
+        Write-Host ('  WebRTC conflict  : ' + $conf.Key + ' ' + $conf.Name + ' = ' + $conf.Detail + ' (read-only, not modified)') -ForegroundColor Yellow
+    }
 
     $v4pol = Get-NetPrefixPolicy -ErrorAction SilentlyContinue | Where-Object { $_.Prefix -eq '::ffff:0:0/96' } | Select-Object -First 1
     $v6pol = Get-NetPrefixPolicy -ErrorAction SilentlyContinue | Where-Object { $_.Prefix -eq '::/0' } | Select-Object -First 1
@@ -3457,7 +3455,7 @@ function Ensure-Guard {
 
             if (Set-WebRtcPolicy -Enable $true) {
                 $script:repairedItems += 'WebRTC-policy'
-                Say '    repaired: Chromium WebRtcIPHandlingPolicy = disable_non_proxied_udp'
+                Say ('    repaired: Chrome ' + $GuardBrowserPolicy.ChromeWebRtcName + ' / Edge ' + $GuardBrowserPolicy.EdgeWebRtcName + ' = ' + $GuardBrowserPolicy.WebRtcValue)
             }
 
             # Port-independent browser shield: BLOCK all UDP from chrome.exe/msedge.exe on the
@@ -3522,7 +3520,7 @@ function Ensure-Guard {
             }
             if (Set-WebRtcPolicy -Enable $false) {
                 $script:repairedItems += 'WebRTC-policy-removed(policy)'
-                Say '    enforced policy: Chromium WebRtcIPHandlingPolicy removed (BlockWebRtcLeak=false)'
+                Say ('    enforced policy: Chrome ' + $GuardBrowserPolicy.ChromeWebRtcName + ' / Edge ' + $GuardBrowserPolicy.EdgeWebRtcName + ' removed (BlockWebRtcLeak=false)')
             }
         }
     }

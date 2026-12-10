@@ -46,6 +46,12 @@ foreach ($candCommon in @((Join-Path $PSScriptRoot 'lib-guard-common.ps1'), (Joi
     if ($candCommon -and (Test-Path -LiteralPath $candCommon)) { . $candCommon; break }
 }
 
+$libBrowserVerify = $null
+foreach ($cand in @((Join-Path $PSScriptRoot 'lib-browser-policy.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-browser-policy.ps1'), (Join-Path $Root 'lib-browser-policy.ps1'))) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libBrowserVerify = $cand; break }
+}
+if ($libBrowserVerify) { . $libBrowserVerify }
+
 function Check {
     param([string]$Name, [scriptblock]$Body, [string]$Expect)
     $status = 'FAIL'
@@ -332,12 +338,33 @@ Check 'WebRTC STUN leak protection (physical NIC + LocalIP block rules)' {
     'Interface + LocalIP UDP/TCP rules active'
 } 'WebRTC STUN block rules present and enabled'
 
-Check 'Chromium WebRTC enterprise policy hardened' {
-    $c = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
-    $e = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
-    if ($c -ne 'disable_non_proxied_udp' -or $e -ne 'disable_non_proxied_udp') { throw ('policy not set: Chrome=' + $c + ' Edge=' + $e) }
-    'Chrome+Edge disable_non_proxied_udp'
-} 'disable_non_proxied_udp'
+Check 'Chromium WebRTC enterprise policy configured (correct names)' {
+    if (-not $libBrowserVerify) { throw 'lib-browser-policy.ps1 not found; cannot verify policy names' }
+    $st = Get-GuardBrowserWebRtcStatus -Root $Root
+    foreach ($r in @($st.Rows)) {
+        if (-not $r.Configured) { throw ($r.Browser + ' ' + $r.PolicyName + ' not configured (value=' + $r.ConfiguredValue + ')') }
+        if ($r.LegacyPresent) { throw ($r.Browser + ' still carries the unknown policy name ' + $GuardBrowserPolicy.LegacyWebRtcName) }
+    }
+    'Chrome WebRtcIPHandling + Edge WebRtcLocalhostIpHandling = disable_non_proxied_udp; no unknown legacy name'
+} 'Chrome WebRtcIPHandling / Edge WebRtcLocalhostIpHandling = disable_non_proxied_udp'
+
+Check 'Edge WebRTC policy applicability (Microsoft-account profiles)' {
+    if (-not $libBrowserVerify) { throw 'lib-browser-policy.ps1 not found; cannot verify applicability' }
+    $st = Get-GuardBrowserWebRtcStatus -Root $Root
+    $edge = @($st.Rows | Where-Object { $_.Browser -eq 'Edge' })[0]
+    if ($edge.Applicability -eq 'Unknown') { throw ('cannot determine: ' + $edge.ApplicabilityNote) }
+    if ($edge.Applicability -eq 'NotApplicableForMsaProfile') {
+        return ('policy is configured but is NOT applied: ' + $edge.ApplicabilityNote)
+    }
+    'policy applies to the detected Edge profiles'
+} 'applicability determined and reported honestly'
+
+Check 'WebRTC policy override conflicts (read-only)' {
+    if (-not $libBrowserVerify) { throw 'lib-browser-policy.ps1 not found; cannot scan for overrides' }
+    $conf = @(Get-GuardBrowserPolicyConflict)
+    if ($conf.Count -eq 0) { return 'no WebRtcIPHandlingUrl / WebRtcLocalIpsAllowedUrls on HKLM or HKCU' }
+    return ('detected (not modified): ' + (($conf | ForEach-Object { $_.Key + ' ' + $_.Name }) -join '; '))
+} 'no per-URL override or local-IP allowlist'
 
 Check 'Windows NTP server domestic-capable' {
     $ntp = [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters' -ErrorAction SilentlyContinue).NtpServer

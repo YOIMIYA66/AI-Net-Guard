@@ -42,6 +42,12 @@ foreach ($cand in @((Join-Path $PSScriptRoot 'lib-guard-common.ps1'), (Join-Path
 }
 if ($libCommonReg) { . $libCommonReg }
 
+$libBrowserReg = ''
+foreach ($cand in @((Join-Path $PSScriptRoot 'lib-browser-policy.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-browser-policy.ps1'), (Join-Path $Root 'lib-browser-policy.ps1'))) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libBrowserReg = $cand; break }
+}
+if ($libBrowserReg) { . $libBrowserReg }
+
 $policyFile = Join-Path $Root 'backup\guard-policy.json'
 $guardPolicyDefaults = [ordered]@{
     Version              = '5.5'
@@ -448,20 +454,37 @@ Check 'WebRTC STUN/TURN leak-shield policy' {
     $t = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-TCP' -ErrorAction SilentlyContinue
     $lu = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-UDP' -ErrorAction SilentlyContinue
     $lt = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-TCP' -ErrorAction SilentlyContinue
-    $c = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
-    $e = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -ErrorAction SilentlyContinue).WebRtcIPHandlingPolicy
+    if (-not $libBrowserReg) { throw 'lib-browser-policy.ps1 not found; cannot check the Chrome/Edge policy names' }
+    $st = Get-GuardBrowserWebRtcStatus -Root $Root
+    $chromeRow = @($st.Rows | Where-Object { $_.Browser -eq 'Chrome' })[0]
+    $edgeRow = @($st.Rows | Where-Object { $_.Browser -eq 'Edge' })[0]
     if ($guardPolicy.BlockWebRtcLeak) {
         if (-not $u -or $u.Enabled -ne 'True' -or -not $t -or $t.Enabled -ne 'True' -or -not $lu -or $lu.Enabled -ne 'True' -or -not $lt -or $lt.Enabled -ne 'True') {
             throw 'WebRTC firewall rules missing or disabled'
         }
-        if ($c -ne 'disable_non_proxied_udp' -or $e -ne 'disable_non_proxied_udp') {
-            throw ('Chromium WebRtcIPHandlingPolicy mismatch: Chrome=' + $c + ' Edge=' + $e)
+        if (-not $chromeRow.Configured) {
+            throw ('Chrome ' + $chromeRow.PolicyName + ' mismatch: value=' + $chromeRow.ConfiguredValue)
         }
-        'FW(NIC+LocalIP UDP/TCP)=ON, Chrome+Edge=disable_non_proxied_udp'
+        if (-not $edgeRow.Configured) {
+            throw ('Edge ' + $edgeRow.PolicyName + ' mismatch: value=' + $edgeRow.ConfiguredValue)
+        }
+        if ($chromeRow.LegacyPresent -or $edgeRow.LegacyPresent) {
+            throw ('unknown legacy policy ' + $GuardBrowserPolicy.LegacyWebRtcName + ' is still present')
+        }
+        $edgeNote = $(if ($edgeRow.Applicability -eq 'Applies') { 'applied' } else { 'configured but NOT applied (' + $edgeRow.Applicability + ')' })
+        'FW(NIC+LocalIP UDP/TCP)=ON, Chrome ' + $chromeRow.PolicyName + '=' + $chromeRow.ConfiguredValue +
+            ', Edge ' + $edgeRow.PolicyName + '=' + $edgeRow.ConfiguredValue + ' [' + $edgeNote + ']'
     }
     else {
         'WebRTC leak-shield disabled by user policy'
     }
+}
+
+Check 'WebRTC per-URL override / local-IP allowlist (read-only)' {
+    if (-not $libBrowserReg) { throw 'lib-browser-policy.ps1 not found; cannot scan for overrides' }
+    $conf = @(Get-GuardBrowserPolicyConflict)
+    if ($conf.Count -eq 0) { return 'none on HKLM or HKCU for Chrome and Edge' }
+    return ('detected, not modified: ' + (($conf | ForEach-Object { $_.Key + ' ' + $_.Name }) -join '; '))
 }
 
 Check 'B1 STUN route guard present in core routing table' {
