@@ -461,15 +461,33 @@ foreach ($candRel in @('bin\xray\xray.exe', 'bin\sing_box\sing-box.exe', 'bin\mi
 }
 
 Write-Host '[+] loading active firewall rules...' -ForegroundColor Cyan
-$tcpRule = Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-Node-TCP' -ErrorAction SilentlyContinue | Select-Object -First 1
+$fwCache = if (Get-Command New-GuardFwReadCache -ErrorAction SilentlyContinue) { New-GuardFwReadCache -Prefix 'AI-Guard-' } else { $null }
+$tcpCom = if ($fwCache -and $fwCache.ComReady) { Get-GuardFwComRule -Cache $fwCache -DisplayName 'AI-Guard-Allow-Node-TCP' } else { $null }
+$tcpRule = $null
+if (-not ($fwCache -and $fwCache.ComReady)) {
+    $tcpRule = Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-Node-TCP' -ErrorAction SilentlyContinue | Select-Object -First 1
+}
 $tcpPorts = @($baseTcpPorts) + @($ExtraTcpPorts)
-if ($tcpRule -and -not $ReplacePorts) {
-    $oldApp = [string](($tcpRule | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue).Program)
-    $oldAddrs = @(($tcpRule | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue).RemoteAddress)
-    if (($oldApp -ieq $coreExe) -and ((($oldAddrs | Sort-Object) -join ',') -eq (($ips | Sort-Object) -join ','))) {
-        $oldPorts = @(($tcpRule | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).RemotePort)
-        if ($oldPorts -and ($oldPorts -notcontains 'Any')) {
-            $tcpPorts = @($oldPorts) + @($tcpPorts)
+if (-not $ReplacePorts) {
+    if ($tcpCom) {
+        $oldApp = if ($tcpCom.ApplicationName) { [string]$tcpCom.ApplicationName } else { '' }
+        $oldAddrsNorm = @(ConvertTo-GuardNormalizedAddrSet -Values $tcpCom.RemoteAddresses)
+        $wantAddrsNorm = @(ConvertTo-GuardNormalizedAddrSet -Values $ips)
+        if (($oldApp -ieq $coreExe) -and (($oldAddrsNorm -join ',') -eq ($wantAddrsNorm -join ','))) {
+            $oldPortsNorm = @(ConvertTo-GuardNormalizedPortSet -Values $tcpCom.RemotePorts)
+            if ($oldPortsNorm -and ($oldPortsNorm -notcontains '*')) {
+                $tcpPorts = @($oldPortsNorm) + @($tcpPorts)
+            }
+        }
+    }
+    elseif ($tcpRule) {
+        $oldApp = [string](($tcpRule | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue).Program)
+        $oldAddrs = @(($tcpRule | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue).RemoteAddress)
+        if (($oldApp -ieq $coreExe) -and ((($oldAddrs | Sort-Object) -join ',') -eq (($ips | Sort-Object) -join ','))) {
+            $oldPorts = @(($tcpRule | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).RemotePort)
+            if ($oldPorts -and ($oldPorts -notcontains 'Any')) {
+                $tcpPorts = @($oldPorts) + @($tcpPorts)
+            }
         }
     }
 }
@@ -541,42 +559,67 @@ function Sync-AllowlistCoreRules {
         [hashtable]$CoreMap,
         [string[]]$RemoteIps,
         [string[]]$TcpPortList,
-        [string[]]$UdpPortList
+        [string[]]$UdpPortList,
+        $FwCache = $null
     )
 
+    $useCom = [bool]($FwCache -and $FwCache.ComReady)
     foreach ($ck in $CoreMap.Keys) {
         $cExe = $CoreMap[$ck]
         $cName = if ($ck -like '*xray*') { 'Xray' } elseif ($ck -like '*sing*') { 'SingBox' } elseif ($ck -like '*v2rayn*') { 'V2rayN' } else { $ck }
         $rTcpName = $RulePrefix + $cName + '-TCP'
         $rUdpName = $RulePrefix + $cName + '-UDP'
-        $rTcpRule = Get-NetFirewallRule -DisplayName $rTcpName -ErrorAction SilentlyContinue | Select-Object -First 1
+
+        $tcpCom = if ($useCom) { Get-GuardFwComRule -Cache $FwCache -DisplayName $rTcpName } else { $null }
         if ($TcpPortList.Count -gt 0) {
-            if ($rTcpRule) {
-                Set-NetFirewallRule -InputObject $rTcpRule -Program $cExe -RemoteAddress $RemoteIps -RemotePort $TcpPortList -InterfaceAlias 'Any' -Enabled True -ErrorAction Stop
+            if ($useCom -and $tcpCom -and (Test-GuardFwComRuleMatch -ComRule $tcpCom -Enabled $true -Action 1 -Direction 2 -Protocol 6 -Program $cExe -RemoteAddress $RemoteIps -RemotePort $TcpPortList -InterfaceAlias @('Any'))) {
+                # Already synchronized
             }
             else {
-                New-NetFirewallRule -Name $rTcpName -DisplayName $rTcpName `
-                    -Direction Outbound -Action Allow -Program $cExe -Protocol TCP `
-                    -RemoteAddress $RemoteIps -RemotePort $TcpPortList -Profile Any -Enabled True -ErrorAction Stop | Out-Null
+                $rTcpRule = if ($FwCache) { Get-GuardFwCimRuleCached -Cache $FwCache -Name $rTcpName } else { Get-NetFirewallRule -DisplayName $rTcpName -ErrorAction SilentlyContinue | Select-Object -First 1 }
+                if ($rTcpRule) {
+                    Set-NetFirewallRule -InputObject $rTcpRule -Program $cExe -RemoteAddress $RemoteIps -RemotePort $TcpPortList -InterfaceAlias 'Any' -Enabled True -ErrorAction Stop
+                }
+                else {
+                    New-NetFirewallRule -Name $rTcpName -DisplayName $rTcpName `
+                        -Direction Outbound -Action Allow -Program $cExe -Protocol TCP `
+                        -RemoteAddress $RemoteIps -RemotePort $TcpPortList -Profile Any -Enabled True -ErrorAction Stop | Out-Null
+                }
+                if ($FwCache) { Update-GuardFwCacheEntry -Cache $FwCache -DisplayName $rTcpName }
             }
         }
-        elseif ($rTcpRule) {
-            $rTcpRule | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        elseif ((-not $useCom) -or $tcpCom) {
+            $rTcpRule = if ($FwCache) { Get-GuardFwCimRuleCached -Cache $FwCache -Name $rTcpName } else { Get-NetFirewallRule -DisplayName $rTcpName -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if ($rTcpRule) {
+                $rTcpRule | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+                if ($FwCache) { Update-GuardFwCacheEntry -Cache $FwCache -DisplayName $rTcpName -Removed }
+            }
         }
 
-        $rUdpRule = Get-NetFirewallRule -DisplayName $rUdpName -ErrorAction SilentlyContinue | Select-Object -First 1
+        $udpCom = if ($useCom) { Get-GuardFwComRule -Cache $FwCache -DisplayName $rUdpName } else { $null }
         if ($UdpPortList.Count -gt 0) {
-            if ($rUdpRule) {
-                Set-NetFirewallRule -InputObject $rUdpRule -Program $cExe -RemoteAddress $RemoteIps -RemotePort $UdpPortList -InterfaceAlias 'Any' -Enabled True -ErrorAction Stop
+            if ($useCom -and $udpCom -and (Test-GuardFwComRuleMatch -ComRule $udpCom -Enabled $true -Action 1 -Direction 2 -Protocol 17 -Program $cExe -RemoteAddress $RemoteIps -RemotePort $UdpPortList -InterfaceAlias @('Any'))) {
+                # Already synchronized
             }
             else {
-                New-NetFirewallRule -Name $rUdpName -DisplayName $rUdpName `
-                    -Direction Outbound -Action Allow -Program $cExe -Protocol UDP `
-                    -RemoteAddress $RemoteIps -RemotePort $UdpPortList -Profile Any -Enabled True -ErrorAction Stop | Out-Null
+                $rUdpRule = if ($FwCache) { Get-GuardFwCimRuleCached -Cache $FwCache -Name $rUdpName } else { Get-NetFirewallRule -DisplayName $rUdpName -ErrorAction SilentlyContinue | Select-Object -First 1 }
+                if ($rUdpRule) {
+                    Set-NetFirewallRule -InputObject $rUdpRule -Program $cExe -RemoteAddress $RemoteIps -RemotePort $UdpPortList -InterfaceAlias 'Any' -Enabled True -ErrorAction Stop
+                }
+                else {
+                    New-NetFirewallRule -Name $rUdpName -DisplayName $rUdpName `
+                        -Direction Outbound -Action Allow -Program $cExe -Protocol UDP `
+                        -RemoteAddress $RemoteIps -RemotePort $UdpPortList -Profile Any -Enabled True -ErrorAction Stop | Out-Null
+                }
+                if ($FwCache) { Update-GuardFwCacheEntry -Cache $FwCache -DisplayName $rUdpName }
             }
         }
-        elseif ($rUdpRule) {
-            $rUdpRule | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        elseif ((-not $useCom) -or $udpCom) {
+            $rUdpRule = if ($FwCache) { Get-GuardFwCimRuleCached -Cache $FwCache -Name $rUdpName } else { Get-NetFirewallRule -DisplayName $rUdpName -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if ($rUdpRule) {
+                $rUdpRule | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+                if ($FwCache) { Update-GuardFwCacheEntry -Cache $FwCache -DisplayName $rUdpName -Removed }
+            }
         }
     }
 }
@@ -590,36 +633,58 @@ if (Get-Command Enter-GuardWriteLock -ErrorAction SilentlyContinue) {
 }
 try {
 
+$useFwCom = [bool]($fwCache -and $fwCache.ComReady)
+
 # TCP
-if ($tcpRule) {
-    Set-NetFirewallRule -InputObject $tcpRule -Program $coreExe -RemoteAddress $ips -RemotePort $tcpPorts -InterfaceAlias 'Any' -Enabled True -ErrorAction Stop
-    Write-Host '[+] AI-Guard-Allow-Node-TCP updated' -ForegroundColor Green
+if ($useFwCom -and $tcpCom -and (Test-GuardFwComRuleMatch -ComRule $tcpCom -Enabled $true -Action 1 -Direction 2 -Protocol 6 -Program $coreExe -RemoteAddress $ips -RemotePort $tcpPorts -InterfaceAlias @('Any'))) {
+    Write-Host '[+] AI-Guard-Allow-Node-TCP already up to date' -ForegroundColor Green
 }
 else {
-    New-NetFirewallRule -Name 'AI-Guard-Allow-Node-TCP' -DisplayName 'AI-Guard-Allow-Node-TCP' `
-        -Direction Outbound -Action Allow -Program $coreExe -Protocol TCP `
-        -RemoteAddress $ips -RemotePort $tcpPorts -Profile Any -Enabled True | Out-Null
-    Write-Host '[+] AI-Guard-Allow-Node-TCP created' -ForegroundColor Green
+    if (-not $tcpRule) {
+        $tcpRule = if ($fwCache) { Get-GuardFwCimRuleCached -Cache $fwCache -Name 'AI-Guard-Allow-Node-TCP' } else { Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-Node-TCP' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    }
+    if ($tcpRule) {
+        Set-NetFirewallRule -InputObject $tcpRule -Program $coreExe -RemoteAddress $ips -RemotePort $tcpPorts -InterfaceAlias 'Any' -Enabled True -ErrorAction Stop
+        Write-Host '[+] AI-Guard-Allow-Node-TCP updated' -ForegroundColor Green
+    }
+    else {
+        New-NetFirewallRule -Name 'AI-Guard-Allow-Node-TCP' -DisplayName 'AI-Guard-Allow-Node-TCP' `
+            -Direction Outbound -Action Allow -Program $coreExe -Protocol TCP `
+            -RemoteAddress $ips -RemotePort $tcpPorts -Profile Any -Enabled True | Out-Null
+        Write-Host '[+] AI-Guard-Allow-Node-TCP created' -ForegroundColor Green
+    }
+    if ($fwCache) { Update-GuardFwCacheEntry -Cache $fwCache -DisplayName 'AI-Guard-Allow-Node-TCP' }
 }
 
 # UDP (hysteria2 / QUIC / KCP / WireGuard / HTTP3 transports)
 $udpPorts = @($baseUdpPorts)
-$udpRule = Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-Node-UDP' -ErrorAction SilentlyContinue | Select-Object -First 1
+$udpCom = if ($useFwCom) { Get-GuardFwComRule -Cache $fwCache -DisplayName 'AI-Guard-Allow-Node-UDP' } else { $null }
 if ($udp) {
-    if ($udpRule) {
-        Set-NetFirewallRule -InputObject $udpRule -Program $coreExe -RemoteAddress $ips -RemotePort $udpPorts -InterfaceAlias 'Any' -Enabled True -ErrorAction Stop
-        Write-Host '[+] AI-Guard-Allow-Node-UDP updated' -ForegroundColor Green
+    if ($useFwCom -and $udpCom -and (Test-GuardFwComRuleMatch -ComRule $udpCom -Enabled $true -Action 1 -Direction 2 -Protocol 17 -Program $coreExe -RemoteAddress $ips -RemotePort $udpPorts -InterfaceAlias @('Any'))) {
+        Write-Host '[+] AI-Guard-Allow-Node-UDP already up to date' -ForegroundColor Green
     }
     else {
-        New-NetFirewallRule -Name 'AI-Guard-Allow-Node-UDP' -DisplayName 'AI-Guard-Allow-Node-UDP' `
-            -Direction Outbound -Action Allow -Program $coreExe -Protocol UDP `
-            -RemoteAddress $ips -RemotePort $udpPorts -Profile Any -Enabled True | Out-Null
-        Write-Host '[+] AI-Guard-Allow-Node-UDP created' -ForegroundColor Green
+        $udpRule = if ($fwCache) { Get-GuardFwCimRuleCached -Cache $fwCache -Name 'AI-Guard-Allow-Node-UDP' } else { Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-Node-UDP' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+        if ($udpRule) {
+            Set-NetFirewallRule -InputObject $udpRule -Program $coreExe -RemoteAddress $ips -RemotePort $udpPorts -InterfaceAlias 'Any' -Enabled True -ErrorAction Stop
+            Write-Host '[+] AI-Guard-Allow-Node-UDP updated' -ForegroundColor Green
+        }
+        else {
+            New-NetFirewallRule -Name 'AI-Guard-Allow-Node-UDP' -DisplayName 'AI-Guard-Allow-Node-UDP' `
+                -Direction Outbound -Action Allow -Program $coreExe -Protocol UDP `
+                -RemoteAddress $ips -RemotePort $udpPorts -Profile Any -Enabled True | Out-Null
+            Write-Host '[+] AI-Guard-Allow-Node-UDP created' -ForegroundColor Green
+        }
+        if ($fwCache) { Update-GuardFwCacheEntry -Cache $fwCache -DisplayName 'AI-Guard-Allow-Node-UDP' }
     }
 }
-elseif ($udpRule) {
-    $udpRule | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-    Write-Host '[+] AI-Guard-Allow-Node-UDP removed (node uses TCP)' -ForegroundColor Green
+elseif ((-not $useFwCom) -or $udpCom) {
+    $udpRule = if ($fwCache) { Get-GuardFwCimRuleCached -Cache $fwCache -Name 'AI-Guard-Allow-Node-UDP' } else { Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-Node-UDP' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if ($udpRule) {
+        $udpRule | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        if ($fwCache) { Update-GuardFwCacheEntry -Cache $fwCache -DisplayName 'AI-Guard-Allow-Node-UDP' -Removed }
+        Write-Host '[+] AI-Guard-Allow-Node-UDP removed (node uses TCP)' -ForegroundColor Green
+    }
 }
 
 # Ensure /32 physical host route for proxy node IPs (ActiveStore only - never PersistentStore)
@@ -745,9 +810,16 @@ try {
     [System.IO.File]::WriteAllText($nodeRoutesMeta, ($ips -join ','), (New-Object System.Text.UTF8Encoding($false)))
 } catch { }
 
-$dohRule = Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-DoH-Ali' -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($dohRule) {
-    Set-NetFirewallRule -InputObject $dohRule -Program $coreExe -RemoteAddress @('223.5.5.5', '223.6.6.6') -RemotePort @('443') -Enabled True -ErrorAction SilentlyContinue
+$dohCom = if ($useFwCom) { Get-GuardFwComRule -Cache $fwCache -DisplayName 'AI-Guard-Allow-DoH-Ali' } else { $null }
+if ($useFwCom -and $dohCom -and (Test-GuardFwComRuleMatch -ComRule $dohCom -Enabled $true -Action 1 -Direction 2 -Protocol 6 -Program $coreExe -RemoteAddress @('223.5.5.5', '223.6.6.6') -RemotePort @('443') -InterfaceAlias @('Any'))) {
+    # Already synchronized
+}
+elseif ((-not $useFwCom) -or $dohCom) {
+    $dohRule = if ($fwCache) { Get-GuardFwCimRuleCached -Cache $fwCache -Name 'AI-Guard-Allow-DoH-Ali' } else { Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-DoH-Ali' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if ($dohRule) {
+        Set-NetFirewallRule -InputObject $dohRule -Program $coreExe -RemoteAddress @('223.5.5.5', '223.6.6.6') -RemotePort @('443') -Enabled True -ErrorAction SilentlyContinue
+        if ($fwCache) { Update-GuardFwCacheEntry -Cache $fwCache -DisplayName 'AI-Guard-Allow-DoH-Ali' }
+    }
 }
 
 # Sync companion rules (TCP/UDP node + AliDNS DoH) for standby cores, and prune redundant Core-* rules for active core
@@ -756,46 +828,78 @@ foreach ($ck in $allCores.Keys) {
     $cName = if ($ck -like '*xray*') { 'Xray' } elseif ($ck -like '*sing*') { 'SingBox' } elseif ($ck -like '*v2rayn*') { 'V2rayN' } else { $ck }
     if ($cExe -ieq $coreExe) {
         foreach ($sfx in @('TCP', 'UDP', 'DoH')) {
-            $dup = Get-NetFirewallRule -DisplayName ('AI-Guard-Allow-Core-' + $cName + '-' + $sfx) -ErrorAction SilentlyContinue
-            if ($dup) { $dup | Remove-NetFirewallRule -ErrorAction SilentlyContinue }
+            $dupName = 'AI-Guard-Allow-Core-' + $cName + '-' + $sfx
+            $dupCom = if ($useFwCom) { Get-GuardFwComRule -Cache $fwCache -DisplayName $dupName } else { $null }
+            if ((-not $useFwCom) -or $dupCom) {
+                $dup = if ($fwCache) { Get-GuardFwCimRuleCached -Cache $fwCache -Name $dupName } else { Get-NetFirewallRule -DisplayName $dupName -ErrorAction SilentlyContinue }
+                if ($dup) {
+                    $dup | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+                    if ($fwCache) { Update-GuardFwCacheEntry -Cache $fwCache -DisplayName $dupName -Removed }
+                }
+            }
         }
         continue
     }
-    $cRuleTcp = Get-NetFirewallRule -DisplayName ('AI-Guard-Allow-Core-' + $cName + '-TCP') -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($cRuleTcp) {
-        Set-NetFirewallRule -InputObject $cRuleTcp -Program $cExe -RemoteAddress $ips -RemotePort $tcpPorts -InterfaceAlias 'Any' -Enabled True -ErrorAction SilentlyContinue
-    }
-    else {
-        New-NetFirewallRule -Name ('AI-Guard-Allow-Core-' + $cName + '-TCP') -DisplayName ('AI-Guard-Allow-Core-' + $cName + '-TCP') `
-            -Direction Outbound -Action Allow -Program $cExe -Protocol TCP `
-            -RemoteAddress $ips -RemotePort $tcpPorts -Profile Any -Enabled True -ErrorAction SilentlyContinue | Out-Null
-    }
-    $cRuleUdp = Get-NetFirewallRule -DisplayName ('AI-Guard-Allow-Core-' + $cName + '-UDP') -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($udp) {
-        if ($cRuleUdp) {
-            Set-NetFirewallRule -InputObject $cRuleUdp -Program $cExe -RemoteAddress $ips -RemotePort $udpPorts -InterfaceAlias 'Any' -Enabled True -ErrorAction SilentlyContinue
+    $cTcpName = 'AI-Guard-Allow-Core-' + $cName + '-TCP'
+    $cTcpCom = if ($useFwCom) { Get-GuardFwComRule -Cache $fwCache -DisplayName $cTcpName } else { $null }
+    if (-not ($useFwCom -and $cTcpCom -and (Test-GuardFwComRuleMatch -ComRule $cTcpCom -Enabled $true -Action 1 -Direction 2 -Protocol 6 -Program $cExe -RemoteAddress $ips -RemotePort $tcpPorts -InterfaceAlias @('Any')))) {
+        $cRuleTcp = if ($fwCache) { Get-GuardFwCimRuleCached -Cache $fwCache -Name $cTcpName } else { Get-NetFirewallRule -DisplayName $cTcpName -ErrorAction SilentlyContinue | Select-Object -First 1 }
+        if ($cRuleTcp) {
+            Set-NetFirewallRule -InputObject $cRuleTcp -Program $cExe -RemoteAddress $ips -RemotePort $tcpPorts -InterfaceAlias 'Any' -Enabled True -ErrorAction SilentlyContinue
         }
         else {
-            New-NetFirewallRule -Name ('AI-Guard-Allow-Core-' + $cName + '-UDP') -DisplayName ('AI-Guard-Allow-Core-' + $cName + '-UDP') `
-                -Direction Outbound -Action Allow -Program $cExe -Protocol UDP `
-                -RemoteAddress $ips -RemotePort $udpPorts -Profile Any -Enabled True -ErrorAction SilentlyContinue | Out-Null
+            New-NetFirewallRule -Name $cTcpName -DisplayName $cTcpName `
+                -Direction Outbound -Action Allow -Program $cExe -Protocol TCP `
+                -RemoteAddress $ips -RemotePort $tcpPorts -Profile Any -Enabled True -ErrorAction SilentlyContinue | Out-Null
+        }
+        if ($fwCache) { Update-GuardFwCacheEntry -Cache $fwCache -DisplayName $cTcpName }
+    }
+    $cUdpName = 'AI-Guard-Allow-Core-' + $cName + '-UDP'
+    $cUdpCom = if ($useFwCom) { Get-GuardFwComRule -Cache $fwCache -DisplayName $cUdpName } else { $null }
+    if ($udp) {
+        if (-not ($useFwCom -and $cUdpCom -and (Test-GuardFwComRuleMatch -ComRule $cUdpCom -Enabled $true -Action 1 -Direction 2 -Protocol 17 -Program $cExe -RemoteAddress $ips -RemotePort $udpPorts -InterfaceAlias @('Any')))) {
+            $cRuleUdp = if ($fwCache) { Get-GuardFwCimRuleCached -Cache $fwCache -Name $cUdpName } else { Get-NetFirewallRule -DisplayName $cUdpName -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if ($cRuleUdp) {
+                Set-NetFirewallRule -InputObject $cRuleUdp -Program $cExe -RemoteAddress $ips -RemotePort $udpPorts -InterfaceAlias 'Any' -Enabled True -ErrorAction SilentlyContinue
+            }
+            else {
+                New-NetFirewallRule -Name $cUdpName -DisplayName $cUdpName `
+                    -Direction Outbound -Action Allow -Program $cExe -Protocol UDP `
+                    -RemoteAddress $ips -RemotePort $udpPorts -Profile Any -Enabled True -ErrorAction SilentlyContinue | Out-Null
+            }
+            if ($fwCache) { Update-GuardFwCacheEntry -Cache $fwCache -DisplayName $cUdpName }
         }
     }
-    elseif ($cRuleUdp) {
-        $cRuleUdp | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    elseif ((-not $useFwCom) -or $cUdpCom) {
+        $cRuleUdp = if ($fwCache) { Get-GuardFwCimRuleCached -Cache $fwCache -Name $cUdpName } else { Get-NetFirewallRule -DisplayName $cUdpName -ErrorAction SilentlyContinue | Select-Object -First 1 }
+        if ($cRuleUdp) {
+            $cRuleUdp | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+            if ($fwCache) { Update-GuardFwCacheEntry -Cache $fwCache -DisplayName $cUdpName -Removed }
+        }
     }
-    $cRuleDoh = Get-NetFirewallRule -DisplayName ('AI-Guard-Allow-Core-' + $cName + '-DoH') -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($cRuleDoh) {
-        Set-NetFirewallRule -InputObject $cRuleDoh -Program $cExe -RemoteAddress @('223.5.5.5', '223.6.6.6') -RemotePort @('443') -InterfaceAlias 'Any' -Enabled True -ErrorAction SilentlyContinue
-    }
-    else {
-        New-NetFirewallRule -Name ('AI-Guard-Allow-Core-' + $cName + '-DoH') -DisplayName ('AI-Guard-Allow-Core-' + $cName + '-DoH') `
-            -Direction Outbound -Action Allow -Program $cExe -Protocol TCP `
-            -RemoteAddress @('223.5.5.5', '223.6.6.6') -RemotePort @('443') -Profile Any -Enabled True -ErrorAction SilentlyContinue | Out-Null
+    $cDohName = 'AI-Guard-Allow-Core-' + $cName + '-DoH'
+    $cDohCom = if ($useFwCom) { Get-GuardFwComRule -Cache $fwCache -DisplayName $cDohName } else { $null }
+    if (-not ($useFwCom -and $cDohCom -and (Test-GuardFwComRuleMatch -ComRule $cDohCom -Enabled $true -Action 1 -Direction 2 -Protocol 6 -Program $cExe -RemoteAddress @('223.5.5.5', '223.6.6.6') -RemotePort @('443') -InterfaceAlias @('Any')))) {
+        $cRuleDoh = if ($fwCache) { Get-GuardFwCimRuleCached -Cache $fwCache -Name $cDohName } else { Get-NetFirewallRule -DisplayName $cDohName -ErrorAction SilentlyContinue | Select-Object -First 1 }
+        if ($cRuleDoh) {
+            Set-NetFirewallRule -InputObject $cRuleDoh -Program $cExe -RemoteAddress @('223.5.5.5', '223.6.6.6') -RemotePort @('443') -InterfaceAlias 'Any' -Enabled True -ErrorAction SilentlyContinue
+        }
+        else {
+            New-NetFirewallRule -Name $cDohName -DisplayName $cDohName `
+                -Direction Outbound -Action Allow -Program $cExe -Protocol TCP `
+                -RemoteAddress @('223.5.5.5', '223.6.6.6') -RemotePort @('443') -Profile Any -Enabled True -ErrorAction SilentlyContinue | Out-Null
+        }
+        if ($fwCache) { Update-GuardFwCacheEntry -Cache $fwCache -DisplayName $cDohName }
     }
 }
 if (-not $udp) {
-    Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-Core-*-UDP' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    $hasCoreUdp = $true
+    if ($useFwCom) {
+        $hasCoreUdp = (@($fwCache.ComRules.Keys | Where-Object { $_ -like 'AI-Guard-Allow-Core-*-UDP' }).Count -gt 0)
+    }
+    if ($hasCoreUdp) {
+        Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-Core-*-UDP' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    }
 }
 
 $nodeMeta = Join-Path $Root 'backup\node-sync.meta'
@@ -821,7 +925,7 @@ elseif ($IncludeAllNodes -and $candPreview) {
     }
     $dbStamp = if (Get-Command Get-GuardFileStamp -ErrorAction SilentlyContinue) { Get-GuardFileStamp -Path (Join-Path $V2rayNRoot 'guiConfigs\guiNDB.db') } else { '' }
     Write-GuardCandidateNodes -Path $candFile -Ips $candPreview.Ips -Ipv6Ips $candIpv6 -TcpPorts $candPreview.TcpPorts -UdpPorts $candPreview.UdpPorts -DbStamp $dbStamp
-    Sync-AllowlistCoreRules -RulePrefix 'AI-Guard-Allow-Candidates-' -CoreMap $allCores -RemoteIps $candAllIps -TcpPortList $candPreview.TcpPorts -UdpPortList $candPreview.UdpPorts
+    Sync-AllowlistCoreRules -RulePrefix 'AI-Guard-Allow-Candidates-' -CoreMap $allCores -RemoteIps $candAllIps -TcpPortList $candPreview.TcpPorts -UdpPortList $candPreview.UdpPorts -FwCache $fwCache
     Write-Host ('[+] AI-Guard-Allow-Candidates-* updated (' + $candPreview.Ips.Count + ' IPv4 + ' + $candIpv6.Count + ' IPv6 across ' + $allCores.Count + ' core binary/binaries)') -ForegroundColor Green
 }
 
@@ -841,7 +945,7 @@ elseif ($PinCurrentNode -and $pinPreview) {
         throw 'no valid public pinned node IPs found; refusing to write empty pinned rules'
     }
     Write-GuardCandidateNodes -Path $pinFile -Ips $pinPreview.Ips -Ipv6Ips $pinPreview.Ipv6Ips -TcpPorts $pinPreview.TcpPorts -UdpPorts $pinPreview.UdpPorts
-    Sync-AllowlistCoreRules -RulePrefix 'AI-Guard-Allow-Pinned-' -CoreMap $allCores -RemoteIps $pinAllIps -TcpPortList $pinPreview.TcpPorts -UdpPortList $pinPreview.UdpPorts
+    Sync-AllowlistCoreRules -RulePrefix 'AI-Guard-Allow-Pinned-' -CoreMap $allCores -RemoteIps $pinAllIps -TcpPortList $pinPreview.TcpPorts -UdpPortList $pinPreview.UdpPorts -FwCache $fwCache
     Write-Host ('[+] AI-Guard-Allow-Pinned-* updated (' + $pinPreview.Ips.Count + ' IPv4 + ' + $pinRuleV6.Count + ' IPv6 across ' + $allCores.Count + ' core binary/binaries)') -ForegroundColor Green
 }
 
@@ -885,9 +989,27 @@ try {
 }
 catch { }
 
-Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-Node-*' |
-    Select-Object DisplayName, Enabled, @{n = 'Program'; e = { Split-Path -Leaf (($_ | Get-NetFirewallApplicationFilter).Program) } }, @{n = 'RemoteAddress'; e = { ($_ | Get-NetFirewallAddressFilter).RemoteAddress -join ',' } }, @{n = 'RemotePort'; e = { ($_ | Get-NetFirewallPortFilter).RemotePort -join ',' } } |
-    Format-Table -AutoSize
+if ($useFwCom) {
+    $nodeSummary = @()
+    foreach ($nk in @($fwCache.ComRules.Keys | Where-Object { $_ -like 'AI-Guard-Allow-Node-*' } | Sort-Object)) {
+        $nr = $fwCache.ComRules[$nk]
+        $nodeSummary += [pscustomobject]@{
+            DisplayName   = $nk
+            Enabled       = [bool]$nr.Enabled
+            Program       = if ($nr.ApplicationName) { Split-Path -Leaf ([string]$nr.ApplicationName) } else { '' }
+            RemoteAddress = (ConvertTo-GuardNormalizedAddrSet -Values $nr.RemoteAddresses) -join ','
+            RemotePort    = (ConvertTo-GuardNormalizedPortSet -Values $nr.RemotePorts) -join ','
+        }
+    }
+    if ($nodeSummary.Count -gt 0) {
+        $nodeSummary | Format-Table -AutoSize
+    }
+}
+else {
+    Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-Node-*' |
+        Select-Object DisplayName, Enabled, @{n = 'Program'; e = { Split-Path -Leaf (($_ | Get-NetFirewallApplicationFilter).Program) } }, @{n = 'RemoteAddress'; e = { ($_ | Get-NetFirewallAddressFilter).RemoteAddress -join ',' } }, @{n = 'RemotePort'; e = { ($_ | Get-NetFirewallPortFilter).RemotePort -join ',' } } |
+        Format-Table -AutoSize
+}
 }
 finally {
     if (Get-Command Exit-GuardWriteLock -ErrorAction SilentlyContinue) {

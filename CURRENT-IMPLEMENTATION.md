@@ -1004,7 +1004,9 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
 3. **候选节点域名并行 DoH 解析与实时流式日志（`scripts/10-sync-node-rule.ps1`、`scripts/14-apply-policy.ps1`）**：
    - 将 `Get-V2rayNCandidateNodes` 的域名解析由串行逐条请求改为在同一次 Python 只读查询中以 12 并发 `ThreadPoolExecutor` 直连 `https://223.5.5.5/resolve` 并行解析（失败域名仍保留 PowerShell `Resolve-NodeDomainSafe` 兜底及公网 IP 校验），36 个候选域名耗时从约 72 秒降至 6.45 秒，并输出分阶段进度日志。
    - `14-apply-policy.ps1` 的 `-SyncNodeOnly` / `-SyncCandidateNodes` 改为同进程直接调用 `10-sync-node-rule.ps1`，消除嵌套子进程 4 KB 管道缓冲与二次冷启动开销，确保控制台与进度条实时逐行推进。
-4. **GUI 底部独立执行进度条与严格生命周期（`gui/MainWindow.xaml`、`gui/MainWindow.xaml.cs`）**：
+4. **COM `HNetCfg.FwPolicy2` 防火墙读取缓存与无变更跳过（`scripts/lib-guard-common.ps1`、`scripts/10-sync-node-rule.ps1`、`scripts/lib-foreign-block.ps1`、`scripts/14-apply-policy.ps1`）**：
+   - 新增 `New-GuardFwReadCache`、`Get-GuardFwComRule`、`Get-GuardFwCimRuleCached`、`ConvertTo-GuardNormalizedAddrSet`、`ConvertTo-GuardNormalizedPortSet`、`Test-GuardFwComRuleMatch`，以单次 ~83–93 ms COM 扫描替代此前数十次 ~3.8 s/次的 `Get-NetFirewallRule` 串行查询；已完全一致的规则直接跳过写入，仅在实际变更时懒加载一次 CIM 规则并通过官方 `NetSecurity` cmdlet 落盘，保持 `MSFT_NetFirewallRule.Name` 与既有安全边界 100% 不变。
+5. **GUI 底部独立执行进度条与统一平滑收起动效（`gui/MainWindow.xaml`、`gui/MainWindow.xaml.cs`）**：
    - 底部操作栏上方新增独立可折叠执行进度区 `BusyProgressPanel`（空闲零开销折叠；执行时展示完整阶段标题、右侧等宽 `百分比 · mm:ss` 计时与 7 px 扁平圆角 `BusyProgressBar` 平滑动画），为全部 8 类 GUI 操作映射真实日志里程碑（仅等待后台写锁时切换不确定态），移除不准确的“约需 25 秒”固定预估。
-   - 新增 `CompleteBusyTask`，在任何完成/异常弹窗打开前立即停表并定格 100%（按成功/警告/异常着色），彻底杜绝弹窗停留期间加载条与计时器继续累加；WPF 冒烟测试新增第 9 项进度条生命周期验证与 `gui-preview-busy.png` 视觉渲染。
-5. **版本升级至 `v5.10.0` 并补齐单测与发布说明（`docs/releases/v5.10.0.md`、`tests/test-system-proxy-and-chain.ps1`）**。
+   - 新增 `CompleteBusyTask`（在任何完成/异常弹窗打开前立即停表并定格 100%）与统一的 `DismissBusyProgressAsync`（无弹窗任务停留 750 ms、有弹窗任务在用户关闭弹窗后停留 380 ms，随后以 `ScaleY + Opacity` 240 ms 平滑折叠收起），消除不同任务收尾割裂与突然消失感；WPF 冒烟测试第 9 项同步校验完整生命周期与 `gui-preview-busy.png` 渲染。
+6. **版本升级至 `v5.10.0` 并补齐单测与发布说明（`docs/releases/v5.10.0.md`、`tests/test-system-proxy-and-chain.ps1`）**。

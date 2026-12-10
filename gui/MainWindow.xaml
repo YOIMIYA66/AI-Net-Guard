@@ -333,6 +333,9 @@
                         BorderBrush="{StaticResource CardBorderBrush}"
                         BorderThickness="0,0,0,1"
                         Padding="18,8,18,10">
+                    <Border.LayoutTransform>
+                        <ScaleTransform x:Name="BusyProgressScale" ScaleY="1"/>
+                    </Border.LayoutTransform>
                     <StackPanel>
                         <Grid Margin="0,0,0,6">
                             <Grid.ColumnDefinitions>

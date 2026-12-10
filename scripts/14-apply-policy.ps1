@@ -728,11 +728,20 @@ if ($isFreshInstall) {
 else {
     # -------------------------------------------------------------- Incremental Update on Existing Deployment
     $dnsBackup = Get-BaselineDnsObject
+    $applyFwCache = if (Get-Command New-GuardFwReadCache -ErrorAction SilentlyContinue) { New-GuardFwReadCache -Prefix 'AI-Guard-' } else { $null }
+    $useApplyCom = [bool]($applyFwCache -and $applyFwCache.ComReady)
+    $physAdaptersCached = @(Get-PhysicalAdaptersAll)
+    $physAliasCached = @($physAdaptersCached | Select-Object -ExpandProperty Name)
 
     # Ensure core firewall rules exist; if missing, repair them via 02-killswitch.ps1 -Force -SkipRollbackTask
     $coreMissing = $false
     foreach ($coreRn in @('AI-Guard-Allow-TUN', 'AI-Guard-Allow-Node-TCP', 'AI-Guard-Allow-DoH-Ali', 'AI-Guard-Allow-DHCP')) {
-        if (-not (Get-NetFirewallRule -DisplayName $coreRn -ErrorAction SilentlyContinue)) { $coreMissing = $true; break }
+        if ($useApplyCom) {
+            if (-not (Get-GuardFwComRule -Cache $applyFwCache -DisplayName $coreRn)) { $coreMissing = $true; break }
+        }
+        else {
+            if (-not (Get-NetFirewallRule -DisplayName $coreRn -ErrorAction SilentlyContinue)) { $coreMissing = $true; break }
+        }
     }
     if ($coreMissing) {
         Write-Step 'recreating missing core firewall rules'
@@ -750,13 +759,30 @@ else {
         if (-not $policy.DisablePhysicalIpv6)  { $ksArgs += '-SkipIpv6Block' }
         if (-not $policy.QuarantineRogueAllow) { $ksArgs += '-KeepExistingAllowRules' }
         & $psExe @ksArgs
+        if (Get-Command New-GuardFwReadCache -ErrorAction SilentlyContinue) {
+            $applyFwCache = New-GuardFwReadCache -Prefix 'AI-Guard-'
+            $useApplyCom = [bool]($applyFwCache -and $applyFwCache.ComReady)
+        }
     }
 
-    Set-NetFirewallProfile -Profile Domain, Private, Public -DefaultOutboundAction Block -Enabled True
+    $needProfileFix = $true
+    if ($useApplyCom -and $applyFwCache.FwPolicy) {
+        try {
+            $fp = $applyFwCache.FwPolicy
+            if ($fp.FirewallEnabled(1) -and $fp.FirewallEnabled(2) -and $fp.FirewallEnabled(4) -and
+                [int]$fp.DefaultOutboundAction(1) -eq 0 -and [int]$fp.DefaultOutboundAction(2) -eq 0 -and [int]$fp.DefaultOutboundAction(4) -eq 0) {
+                $needProfileFix = $false
+            }
+        }
+        catch { $needProfileFix = $true }
+    }
+    if ($needProfileFix) {
+        Set-NetFirewallProfile -Profile Domain, Private, Public -DefaultOutboundAction Block -Enabled True
+    }
 
     # Ensure AI-Guard-Allow-TUN(-Alt) only allows TUN IPs/subnets (prevents physical-IP bound sockets bypassing WFP)
     try {
-        $physIpList = @(Get-NetIPAddress -InterfaceAlias @(Get-PhysicalAdaptersAll | Select-Object -ExpandProperty Name) -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        $physIpList = @(Get-NetIPAddress -InterfaceAlias $physAliasCached -AddressFamily IPv4 -ErrorAction SilentlyContinue |
             Where-Object { $_.IPAddress -and $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
             Select-Object -ExpandProperty IPAddress -Unique)
         $tunAdaptersAll = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { ($knownTuns -contains $_.Name) -or $_.InterfaceDescription -match '(?i)Wintun|sing-tun|Mihomo' })
@@ -784,24 +810,34 @@ else {
         $tunScope += @('fc00::/7', 'fe80::/10')
         $tunScope = @($tunScope | Select-Object -Unique)
         foreach ($trName in @('AI-Guard-Allow-TUN', 'AI-Guard-Allow-TUN-Alt')) {
-            $trObj = Get-NetFirewallRule -Name $trName -ErrorAction SilentlyContinue
+            $trCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName $trName } else { $null }
+            if ($useApplyCom -and (-not $trCom)) { continue }
+            if ($useApplyCom -and $trCom -and $tunScope.Count -gt 0 -and (Test-GuardFwComRuleMatch -ComRule $trCom -Enabled $true -Action 1 -Direction 2 -Protocol 256 -LocalAddress $tunScope)) {
+                continue
+            }
+            $trObj = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name $trName } else { Get-NetFirewallRule -Name $trName -ErrorAction SilentlyContinue }
             if ($trObj -and $tunScope.Count -gt 0) {
                 Set-NetFirewallRule -InputObject $trObj -LocalAddress $tunScope -ErrorAction SilentlyContinue
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName $trName }
             }
         }
         $tunNamesActive = @($tunAdaptersAll | Select-Object -ExpandProperty Name -Unique)
-        $physAliasForTunBlk = @(Get-PhysicalAdaptersAll | Select-Object -ExpandProperty Name)
+        $physAliasForTunBlk = $physAliasCached
         $physCidrsForTunBlk = @(Get-PhysicalEgressCidrsPolicy -PhysicalAlias $physAliasForTunBlk -TunAlias $tunNamesActive)
         if ($physCidrsForTunBlk.Count -eq 0) { $physCidrsForTunBlk = $physIpList }
         if ($tunNamesActive.Count -gt 0 -and $physCidrsForTunBlk.Count -gt 0) {
-            $blkPhysTun = Get-NetFirewallRule -Name 'AI-Guard-Block-PhysicalIP-On-TUN' -ErrorAction SilentlyContinue
-            if ($blkPhysTun) {
-                Set-NetFirewallRule -InputObject $blkPhysTun -InterfaceAlias $tunNamesActive -LocalAddress $physCidrsForTunBlk -Enabled True -ErrorAction SilentlyContinue
-            }
-            else {
-                New-NetFirewallRule -Name 'AI-Guard-Block-PhysicalIP-On-TUN' -DisplayName 'AI-Guard-Block-PhysicalIP-On-TUN' `
-                    -Direction Outbound -Action Block -InterfaceAlias $tunNamesActive -LocalAddress $physCidrsForTunBlk -Protocol Any -Profile Any -Enabled True `
-                    -Description 'Explicitly block sockets bound to physical NIC subnets from matching Xray TUN soft-permit on TUN interface.' | Out-Null
+            $blkPhysCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Block-PhysicalIP-On-TUN' } else { $null }
+            if (-not ($useApplyCom -and $blkPhysCom -and (Test-GuardFwComRuleMatch -ComRule $blkPhysCom -Enabled $true -Action 0 -Direction 2 -Protocol 256 -LocalAddress $physCidrsForTunBlk -InterfaceAlias $tunNamesActive))) {
+                $blkPhysTun = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Block-PhysicalIP-On-TUN' } else { Get-NetFirewallRule -Name 'AI-Guard-Block-PhysicalIP-On-TUN' -ErrorAction SilentlyContinue }
+                if ($blkPhysTun) {
+                    Set-NetFirewallRule -InputObject $blkPhysTun -InterfaceAlias $tunNamesActive -LocalAddress $physCidrsForTunBlk -Enabled True -ErrorAction SilentlyContinue
+                }
+                else {
+                    New-NetFirewallRule -Name 'AI-Guard-Block-PhysicalIP-On-TUN' -DisplayName 'AI-Guard-Block-PhysicalIP-On-TUN' `
+                        -Direction Outbound -Action Block -InterfaceAlias $tunNamesActive -LocalAddress $physCidrsForTunBlk -Protocol Any -Profile Any -Enabled True `
+                        -Description 'Explicitly block sockets bound to physical NIC subnets from matching Xray TUN soft-permit on TUN interface.' | Out-Null
+                }
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Block-PhysicalIP-On-TUN' }
             }
         }
     }
@@ -812,60 +848,90 @@ else {
 
     # 1a. AllowCnDirect
     if ($policy.AllowCnDirect) {
-        @(Get-NetFirewallRule -DisplayName 'AI-Guard-Block-DNS-*' -ErrorAction SilentlyContinue) +
-        @(Get-NetFirewallRule -DisplayName 'AI-Guard-Block-DoT' -ErrorAction SilentlyContinue) |
-            Where-Object { $_ } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-        $cnRule = Get-NetFirewallRule -Name 'AI-Guard-Allow-CN' -ErrorAction SilentlyContinue
-        if ($cnRule -and $cnRule.Enabled -ne 'True') {
-            Enable-NetFirewallRule -Name 'AI-Guard-Allow-CN' -ErrorAction SilentlyContinue
+        $hasLegacyDnsBlk = $true
+        if ($useApplyCom) {
+            $hasLegacyDnsBlk = (@($applyFwCache.ComRules.Keys | Where-Object { ($_ -like 'AI-Guard-Block-DNS-*') -or ($_ -eq 'AI-Guard-Block-DoT') }).Count -gt 0)
+        }
+        if ($hasLegacyDnsBlk) {
+            @(Get-NetFirewallRule -DisplayName 'AI-Guard-Block-DNS-*' -ErrorAction SilentlyContinue) +
+            @(Get-NetFirewallRule -DisplayName 'AI-Guard-Block-DoT' -ErrorAction SilentlyContinue) |
+                Where-Object { $_ } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        }
+        $cnCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-CN' } else { $null }
+        if (-not ($useApplyCom -and $cnCom -and [bool]$cnCom.Enabled)) {
+            $cnRule = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Allow-CN' } else { Get-NetFirewallRule -Name 'AI-Guard-Allow-CN' -ErrorAction SilentlyContinue }
+            if ($cnRule -and $cnRule.Enabled -ne 'True') {
+                Enable-NetFirewallRule -InputObject $cnRule -ErrorAction SilentlyContinue
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-CN' }
+            }
         }
         Write-Ok 'AllowCnDirect = ON (mainland-China direct allowlist active)'
     }
     else {
-        $cnRule = Get-NetFirewallRule -Name 'AI-Guard-Allow-CN' -ErrorAction SilentlyContinue
-        if ($cnRule -and $cnRule.Enabled -eq 'True') {
-            Disable-NetFirewallRule -Name 'AI-Guard-Allow-CN' -ErrorAction SilentlyContinue
+        $cnCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-CN' } else { $null }
+        if ((-not $useApplyCom) -or ($cnCom -and [bool]$cnCom.Enabled)) {
+            $cnRule = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Allow-CN' } else { Get-NetFirewallRule -Name 'AI-Guard-Allow-CN' -ErrorAction SilentlyContinue }
+            if ($cnRule -and $cnRule.Enabled -eq 'True') {
+                Disable-NetFirewallRule -InputObject $cnRule -ErrorAction SilentlyContinue
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-CN' }
+            }
         }
         Write-Ok 'AllowCnDirect = OFF (strict global fail-closed lock active)'
     }
 
     # 1b. AllowLan
-    $lanRule = Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-LAN' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $lanCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-LAN' } else { $null }
     if ($policy.AllowLan) {
-        if (-not $lanRule) {
-            New-NetFirewallRule -Name 'AI-Guard-Allow-LAN' -DisplayName 'AI-Guard-Allow-LAN' `
-                -Direction Outbound -Action Allow -RemoteAddress @('LocalSubnet', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16') -Profile Any -Enabled True `
-                -Description 'Local subnet and private LAN subnets (RFC1918).' | Out-Null
-        }
-        elseif ($lanRule.Enabled -ne 'True') {
-            Enable-NetFirewallRule -InputObject $lanRule -ErrorAction SilentlyContinue
+        if (-not ($useApplyCom -and $lanCom -and [bool]$lanCom.Enabled)) {
+            $lanRule = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Allow-LAN' } else { Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-LAN' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if (-not $lanRule) {
+                New-NetFirewallRule -Name 'AI-Guard-Allow-LAN' -DisplayName 'AI-Guard-Allow-LAN' `
+                    -Direction Outbound -Action Allow -RemoteAddress @('LocalSubnet', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16') -Profile Any -Enabled True `
+                    -Description 'Local subnet and private LAN subnets (RFC1918).' | Out-Null
+            }
+            elseif ($lanRule.Enabled -ne 'True') {
+                Enable-NetFirewallRule -InputObject $lanRule -ErrorAction SilentlyContinue
+            }
+            if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-LAN' }
         }
         Write-Ok 'AllowLan = ON (LocalSubnet access enabled)'
     }
     else {
-        if ($lanRule -and $lanRule.Enabled -eq 'True') {
-            Disable-NetFirewallRule -InputObject $lanRule -ErrorAction SilentlyContinue
+        if ((-not $useApplyCom) -or ($lanCom -and [bool]$lanCom.Enabled)) {
+            $lanRule = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Allow-LAN' } else { Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-LAN' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if ($lanRule -and $lanRule.Enabled -eq 'True') {
+                Disable-NetFirewallRule -InputObject $lanRule -ErrorAction SilentlyContinue
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-LAN' }
+            }
         }
         Write-Ok 'AllowLan = OFF (LocalSubnet isolated)'
     }
 
     # 1c. AllowNcsi
-    $ncsiRule = Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-NCSI' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $ncsiCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-NCSI' } else { $null }
     if ($policy.AllowNcsi) {
-        if (-not $ncsiRule) {
-            New-NetFirewallRule -Name 'AI-Guard-Allow-NCSI' -DisplayName 'AI-Guard-Allow-NCSI' `
-                -Direction Outbound -Action Allow -Protocol TCP -RemoteAddress '13.107.4.52' -RemotePort @('80') `
-                -Profile Any -Enabled True `
-                -Description 'Windows NCSI connecttest.txt HTTP-80 probe (prevents false No-Internet globe when TUN is off).' | Out-Null
-        }
-        elseif ($ncsiRule.Enabled -ne 'True') {
-            Enable-NetFirewallRule -InputObject $ncsiRule -ErrorAction SilentlyContinue
+        if (-not ($useApplyCom -and $ncsiCom -and [bool]$ncsiCom.Enabled)) {
+            $ncsiRule = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Allow-NCSI' } else { Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-NCSI' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if (-not $ncsiRule) {
+                New-NetFirewallRule -Name 'AI-Guard-Allow-NCSI' -DisplayName 'AI-Guard-Allow-NCSI' `
+                    -Direction Outbound -Action Allow -Protocol TCP -RemoteAddress '13.107.4.52' -RemotePort @('80') `
+                    -Profile Any -Enabled True `
+                    -Description 'Windows NCSI connecttest.txt HTTP-80 probe (prevents false No-Internet globe when TUN is off).' | Out-Null
+            }
+            elseif ($ncsiRule.Enabled -ne 'True') {
+                Enable-NetFirewallRule -InputObject $ncsiRule -ErrorAction SilentlyContinue
+            }
+            if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-NCSI' }
         }
         Write-Ok 'AllowNcsi = ON (Windows connectivity indicator probe allowed)'
     }
     else {
-        if ($ncsiRule -and $ncsiRule.Enabled -eq 'True') {
-            Disable-NetFirewallRule -InputObject $ncsiRule -ErrorAction SilentlyContinue
+        if ((-not $useApplyCom) -or ($ncsiCom -and [bool]$ncsiCom.Enabled)) {
+            $ncsiRule = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Allow-NCSI' } else { Get-NetFirewallRule -DisplayName 'AI-Guard-Allow-NCSI' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if ($ncsiRule -and $ncsiRule.Enabled -eq 'True') {
+                Disable-NetFirewallRule -InputObject $ncsiRule -ErrorAction SilentlyContinue
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-NCSI' }
+            }
         }
         Write-Ok 'AllowNcsi = OFF (NCSI probe blocked)'
     }
@@ -1075,50 +1141,66 @@ else {
     # 2c. BlockWebRtcLeak (physical NIC STUN/TURN firewall rules + LocalIP subnet rules + 15-webrtc-browser-shield + Chrome/Edge policy)
     $wrtcPorts = @(Get-StunGuardPortStrings)
     $shieldScript = Get-PolicyScriptPath '15-webrtc-browser-shield.ps1'
-    $ruleWrtcUdp = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-UDP' -ErrorAction SilentlyContinue
-    $ruleWrtcTcp = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-TCP' -ErrorAction SilentlyContinue
-    $ruleWrtcLocalUdp = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-UDP' -ErrorAction SilentlyContinue
-    $ruleWrtcLocalTcp = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-TCP' -ErrorAction SilentlyContinue
+    $wrtcUdpCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-UDP' } else { $null }
+    $wrtcTcpCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-TCP' } else { $null }
+    $wrtcLocUdpCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-UDP' } else { $null }
+    $wrtcLocTcpCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-TCP' } else { $null }
     if ($policy.BlockWebRtcLeak) {
-        $physAliasList = @(Get-PhysicalAdaptersAll | Select-Object -ExpandProperty Name)
+        $physAliasList = $physAliasCached
         if ($physAliasList.Count -gt 0) {
-            if ($ruleWrtcUdp) {
-                Set-NetFirewallRule -InputObject $ruleWrtcUdp -InterfaceAlias $physAliasList -Enabled True -ErrorAction SilentlyContinue
+            if (-not ($useApplyCom -and $wrtcUdpCom -and (Test-GuardFwComRuleMatch -ComRule $wrtcUdpCom -Enabled $true -Action 0 -Direction 2 -Protocol 17 -RemotePort $wrtcPorts -InterfaceAlias $physAliasList))) {
+                $ruleWrtcUdp = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Block-WebRTC-UDP' } else { Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-UDP' -ErrorAction SilentlyContinue }
+                if ($ruleWrtcUdp) {
+                    Set-NetFirewallRule -InputObject $ruleWrtcUdp -InterfaceAlias $physAliasList -Enabled True -ErrorAction SilentlyContinue
+                }
+                else {
+                    New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-UDP' -DisplayName 'AI-Guard-Block-WebRTC-UDP' `
+                        -Direction Outbound -Action Block -Protocol UDP -RemotePort $wrtcPorts `
+                        -InterfaceAlias $physAliasList -Profile Any -Enabled True `
+                        -Description 'Block WebRTC STUN/TURN outbound UDP on physical NICs (anti-leak for all proxy cores).' | Out-Null
+                }
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-UDP' }
             }
-            else {
-                New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-UDP' -DisplayName 'AI-Guard-Block-WebRTC-UDP' `
-                    -Direction Outbound -Action Block -Protocol UDP -RemotePort $wrtcPorts `
-                    -InterfaceAlias $physAliasList -Profile Any -Enabled True `
-                    -Description 'Block WebRTC STUN/TURN outbound UDP on physical NICs (anti-leak for all proxy cores).' | Out-Null
-            }
-            if ($ruleWrtcTcp) {
-                Set-NetFirewallRule -InputObject $ruleWrtcTcp -InterfaceAlias $physAliasList -Enabled True -ErrorAction SilentlyContinue
-            }
-            else {
-                New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-TCP' -DisplayName 'AI-Guard-Block-WebRTC-TCP' `
-                    -Direction Outbound -Action Block -Protocol TCP -RemotePort $wrtcPorts `
-                    -InterfaceAlias $physAliasList -Profile Any -Enabled True `
-                    -Description 'Block WebRTC STUN/TURN outbound TCP on physical NICs (anti-leak for all proxy cores).' | Out-Null
+            if (-not ($useApplyCom -and $wrtcTcpCom -and (Test-GuardFwComRuleMatch -ComRule $wrtcTcpCom -Enabled $true -Action 0 -Direction 2 -Protocol 6 -RemotePort $wrtcPorts -InterfaceAlias $physAliasList))) {
+                $ruleWrtcTcp = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Block-WebRTC-TCP' } else { Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-TCP' -ErrorAction SilentlyContinue }
+                if ($ruleWrtcTcp) {
+                    Set-NetFirewallRule -InputObject $ruleWrtcTcp -InterfaceAlias $physAliasList -Enabled True -ErrorAction SilentlyContinue
+                }
+                else {
+                    New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-TCP' -DisplayName 'AI-Guard-Block-WebRTC-TCP' `
+                        -Direction Outbound -Action Block -Protocol TCP -RemotePort $wrtcPorts `
+                        -InterfaceAlias $physAliasList -Profile Any -Enabled True `
+                        -Description 'Block WebRTC STUN/TURN outbound TCP on physical NICs (anti-leak for all proxy cores).' | Out-Null
+                }
+                if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-TCP' }
             }
             $physCidrs = @(Get-PhysicalEgressCidrsPolicy -PhysicalAlias $physAliasList -TunAlias $knownTuns)
             if ($physCidrs.Count -gt 0) {
-                if ($ruleWrtcLocalUdp) {
-                    Set-NetFirewallRule -InputObject $ruleWrtcLocalUdp -LocalAddress $physCidrs -Enabled True -ErrorAction SilentlyContinue
+                if (-not ($useApplyCom -and $wrtcLocUdpCom -and (Test-GuardFwComRuleMatch -ComRule $wrtcLocUdpCom -Enabled $true -Action 0 -Direction 2 -Protocol 17 -LocalAddress $physCidrs -RemotePort $wrtcPorts))) {
+                    $ruleWrtcLocalUdp = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Block-WebRTC-LocalIP-UDP' } else { Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-UDP' -ErrorAction SilentlyContinue }
+                    if ($ruleWrtcLocalUdp) {
+                        Set-NetFirewallRule -InputObject $ruleWrtcLocalUdp -LocalAddress $physCidrs -Enabled True -ErrorAction SilentlyContinue
+                    }
+                    else {
+                        New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-UDP' -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-UDP' `
+                            -Direction Outbound -Action Block -Protocol UDP -LocalAddress $physCidrs -RemotePort $wrtcPorts `
+                            -Profile Any -Enabled True `
+                            -Description 'Block WebRTC STUN/TURN UDP bound to physical NIC subnets even when TUN metric 0 captures ALE routing.' | Out-Null
+                    }
+                    if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-UDP' }
                 }
-                else {
-                    New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-UDP' -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-UDP' `
-                        -Direction Outbound -Action Block -Protocol UDP -LocalAddress $physCidrs -RemotePort $wrtcPorts `
-                        -Profile Any -Enabled True `
-                        -Description 'Block WebRTC STUN/TURN UDP bound to physical NIC subnets even when TUN metric 0 captures ALE routing.' | Out-Null
-                }
-                if ($ruleWrtcLocalTcp) {
-                    Set-NetFirewallRule -InputObject $ruleWrtcLocalTcp -LocalAddress $physCidrs -Enabled True -ErrorAction SilentlyContinue
-                }
-                else {
-                    New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-TCP' -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-TCP' `
-                        -Direction Outbound -Action Block -Protocol TCP -LocalAddress $physCidrs -RemotePort $wrtcPorts `
-                        -Profile Any -Enabled True `
-                        -Description 'Block WebRTC STUN/TURN TCP bound to physical NIC subnets even when TUN metric 0 captures ALE routing.' | Out-Null
+                if (-not ($useApplyCom -and $wrtcLocTcpCom -and (Test-GuardFwComRuleMatch -ComRule $wrtcLocTcpCom -Enabled $true -Action 0 -Direction 2 -Protocol 6 -LocalAddress $physCidrs -RemotePort $wrtcPorts))) {
+                    $ruleWrtcLocalTcp = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name 'AI-Guard-Block-WebRTC-LocalIP-TCP' } else { Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-TCP' -ErrorAction SilentlyContinue }
+                    if ($ruleWrtcLocalTcp) {
+                        Set-NetFirewallRule -InputObject $ruleWrtcLocalTcp -LocalAddress $physCidrs -Enabled True -ErrorAction SilentlyContinue
+                    }
+                    else {
+                        New-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-LocalIP-TCP' -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-TCP' `
+                            -Direction Outbound -Action Block -Protocol TCP -LocalAddress $physCidrs -RemotePort $wrtcPorts `
+                            -Profile Any -Enabled True `
+                            -Description 'Block WebRTC STUN/TURN TCP bound to physical NIC subnets even when TUN metric 0 captures ALE routing.' | Out-Null
+                    }
+                    if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName 'AI-Guard-Block-WebRTC-LocalIP-TCP' }
                 }
             }
         }
@@ -1153,9 +1235,14 @@ else {
         Write-Ok 'BlockWebRtcLeak = ON (physical NIC + LocalIP subnet + browser shield + Chrome/Edge policy)'
     }
     else {
-        foreach ($wr in @($ruleWrtcUdp, $ruleWrtcTcp, $ruleWrtcLocalUdp, $ruleWrtcLocalTcp)) {
-            if ($wr -and $wr.Enabled -eq 'True') {
-                Disable-NetFirewallRule -InputObject $wr -ErrorAction SilentlyContinue
+        foreach ($wrName in @('AI-Guard-Block-WebRTC-UDP', 'AI-Guard-Block-WebRTC-TCP', 'AI-Guard-Block-WebRTC-LocalIP-UDP', 'AI-Guard-Block-WebRTC-LocalIP-TCP')) {
+            $wrCom = if ($useApplyCom) { Get-GuardFwComRule -Cache $applyFwCache -DisplayName $wrName } else { $null }
+            if ((-not $useApplyCom) -or ($wrCom -and [bool]$wrCom.Enabled)) {
+                $wr = if ($applyFwCache) { Get-GuardFwCimRuleCached -Cache $applyFwCache -Name $wrName } else { Get-NetFirewallRule -Name $wrName -ErrorAction SilentlyContinue }
+                if ($wr -and $wr.Enabled -eq 'True') {
+                    Disable-NetFirewallRule -InputObject $wr -ErrorAction SilentlyContinue
+                    if ($applyFwCache) { Update-GuardFwCacheEntry -Cache $applyFwCache -DisplayName $wrName }
+                }
             }
         }
         if (Test-Path -LiteralPath $shieldScript) {
@@ -1181,7 +1268,7 @@ else {
     # 3. IPv6 & Dual-Stack Precedence toggles
     Write-Step 'applying IPv6 & dual-stack precedence policy'
     if ($policy.DisablePhysicalIpv6) {
-        foreach ($pa in (Get-PhysicalAdaptersAll)) {
+        foreach ($pa in $physAdaptersCached) {
             try {
                 $b = Get-NetAdapterBinding -Name $pa.Name -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue
                 if ($b -and $b.Enabled) {
@@ -1190,7 +1277,13 @@ else {
             }
             catch { }
         }
-        Get-NetFirewallRule -Name 'AI-Guard-Allow-DHCPv6', 'AI-Guard-Allow-NDP' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        $hasV6Boot = $true
+        if ($useApplyCom) {
+            $hasV6Boot = [bool]((Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-DHCPv6') -or (Get-GuardFwComRule -Cache $applyFwCache -DisplayName 'AI-Guard-Allow-NDP'))
+        }
+        if ($hasV6Boot) {
+            Get-NetFirewallRule -Name 'AI-Guard-Allow-DHCPv6', 'AI-Guard-Allow-NDP' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        }
         Write-Ok 'DisablePhysicalIpv6 = ON (ms_tcpip6 unbound on physical adapters)'
     }
     else {

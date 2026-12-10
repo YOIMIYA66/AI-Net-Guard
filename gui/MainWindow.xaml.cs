@@ -1129,7 +1129,29 @@ namespace AiNetGuard.Gui
 
                 if (BusyProgressPanel != null)
                 {
+                    BusyProgressPanel.BeginAnimation(UIElement.OpacityProperty, null);
+                    BusyProgressScale?.BeginAnimation(ScaleTransform.ScaleYProperty, null);
                     BusyProgressPanel.Visibility = Visibility.Visible;
+                    if (string.IsNullOrEmpty(_smokeTestOutDir))
+                    {
+                        BusyProgressPanel.Opacity = 0;
+                        if (BusyProgressScale != null) BusyProgressScale.ScaleY = 0;
+                        var fadeIn = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
+                        {
+                            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                        };
+                        var expandY = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
+                        {
+                            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                        };
+                        BusyProgressPanel.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+                        BusyProgressScale?.BeginAnimation(ScaleTransform.ScaleYProperty, expandY);
+                    }
+                    else
+                    {
+                        BusyProgressPanel.Opacity = 1;
+                        if (BusyProgressScale != null) BusyProgressScale.ScaleY = 1;
+                    }
                 }
                 ApplyBusyProgressTone(StatusTone.Accent);
                 if (BusyProgressBar != null)
@@ -1163,10 +1185,47 @@ namespace AiNetGuard.Gui
                 }
                 if (BusyProgressPanel != null)
                 {
+                    BusyProgressPanel.BeginAnimation(UIElement.OpacityProperty, null);
+                    BusyProgressScale?.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    BusyProgressPanel.Opacity = 1;
+                    if (BusyProgressScale != null) BusyProgressScale.ScaleY = 1;
                     BusyProgressPanel.Visibility = Visibility.Collapsed;
                 }
                 UpdateFooterHintAndButtons();
             }
+        }
+
+        private async Task DismissBusyProgressAsync(bool afterModal = false)
+        {
+            if (!_isBusy || BusyProgressPanel == null || BusyProgressPanel.Visibility != Visibility.Visible) return;
+
+            int holdMs = !string.IsNullOrEmpty(_smokeTestOutDir)
+                ? 40
+                : (afterModal ? 380 : 750);
+            if (holdMs > 0)
+            {
+                await Task.Delay(holdMs);
+            }
+
+            if (!_isBusy || BusyProgressPanel == null || BusyProgressPanel.Visibility != Visibility.Visible) return;
+
+            int collapseMs = !string.IsNullOrEmpty(_smokeTestOutDir) ? 60 : 240;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+            var fadeOut = new DoubleAnimation
+            {
+                To = 0,
+                Duration = TimeSpan.FromMilliseconds(collapseMs),
+                EasingFunction = ease
+            };
+            var shrinkY = new DoubleAnimation
+            {
+                To = 0,
+                Duration = TimeSpan.FromMilliseconds(collapseMs),
+                EasingFunction = ease
+            };
+            BusyProgressPanel.BeginAnimation(UIElement.OpacityProperty, fadeOut);
+            BusyProgressScale?.BeginAnimation(ScaleTransform.ScaleYProperty, shrinkY);
+            await Task.Delay(collapseMs + 20);
         }
 
         private void CompleteBusyTask(StatusTone tone, string finishedLabel)
@@ -1610,7 +1669,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     string elapsed = FormatElapsedClock(_busyStopwatch?.Elapsed ?? TimeSpan.Zero);
                     CompleteBusyTask(StatusTone.Success, LocalizationService.IsEnglish ? "Guard policy applied successfully" : "防护配置已成功应用并写入系统内核");
                     AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 配置应用成功 (exit=0, 耗时 {elapsed}) ==========");
-                    await Task.Delay(850);
+                    await DismissBusyProgressAsync(afterModal: false);
                 }
                 else
                 {
@@ -1622,6 +1681,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                         okText: "我知道了",
                         isSuccess: false,
                         subtitle: "应用执行报告");
+                    await DismissBusyProgressAsync(afterModal: true);
                 }
             }
             catch (Exception ex)
@@ -1634,6 +1694,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     okText: "关闭",
                     isSuccess: false,
                     subtitle: "执行异常");
+                await DismissBusyProgressAsync(afterModal: true);
             }
             finally
             {
@@ -1670,13 +1731,13 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                         ? (LocalizationService.IsEnglish ? "Active node rule synchronized" : "当前节点规则同步完成")
                         : (LocalizationService.IsEnglish ? $"Node sync finished (exit={code})" : $"节点同步结束 (exit={code})"));
                 AppendLog($"========== 节点同步完成 (exit={code}, 耗时 {elapsed}) ==========");
-                await Task.Delay(850);
+                await DismissBusyProgressAsync(afterModal: false);
             }
             catch (Exception ex)
             {
                 CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Node sync error" : "节点同步发生异常");
                 AppendLog("[异常] " + ex.Message);
-                await Task.Delay(850);
+                await DismissBusyProgressAsync(afterModal: false);
             }
             finally
             {
@@ -1716,13 +1777,13 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                         ? (LocalizationService.IsEnglish ? "Candidate node whitelist refreshed" : "候选节点白名单刷新完成")
                         : (LocalizationService.IsEnglish ? $"Candidate refresh exited ({code})" : $"候选节点刷新结束 (exit={code})"));
                 AppendLog($"========== 候选节点白名单刷新完成 (exit={code}, 耗时 {elapsed}) ==========");
-                await Task.Delay(850);
+                await DismissBusyProgressAsync(afterModal: false);
             }
             catch (Exception ex)
             {
                 CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Candidate refresh error" : "候选节点刷新异常");
                 AppendLog("[异常] " + ex.Message);
-                await Task.Delay(850);
+                await DismissBusyProgressAsync(afterModal: false);
             }
             finally
             {
@@ -1777,17 +1838,18 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     string warnMsg = LocalizationService.T("V2rayNNoticeMsg", targetSettingName);
                     AppendLog("[i] " + warnMsg.Replace("\n\n", " "));
                     await ShowNativeAlertAsync(warnTitle, warnMsg, okText: LocalizationService.IsEnglish ? "Got it" : "我知道了", isSuccess: false);
+                    await DismissBusyProgressAsync(afterModal: true);
                 }
                 else
                 {
-                    await Task.Delay(750);
+                    await DismissBusyProgressAsync(afterModal: false);
                 }
             }
             catch (Exception ex)
             {
                 CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "System proxy update failed" : "系统代理切换异常");
                 AppendLog("[异常] " + ex.Message);
-                await Task.Delay(750);
+                await DismissBusyProgressAsync(afterModal: false);
             }
             finally
             {
@@ -1873,12 +1935,14 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                         isSuccess: false,
                         subtitle: en ? "Regression report" : "健康体检报告");
                 }
+                await DismissBusyProgressAsync(afterModal: true);
             }
             catch (Exception ex)
             {
                 CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Regression error" : "体检执行异常");
                 AppendLog("[异常] " + ex.Message);
                 await ShowNativeAlertAsync("体检执行异常", ex.Message, okText: "关闭", isSuccess: false, subtitle: "执行异常");
+                await DismissBusyProgressAsync(afterModal: true);
             }
             finally
             {
@@ -1935,12 +1999,14 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                         isSuccess: false,
                         subtitle: "极速自测告警");
                 }
+                await DismissBusyProgressAsync(afterModal: true);
             }
             catch (Exception ex)
             {
                 CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Quick check failed" : "极速自测执行异常");
                 AppendLog($"[ERROR] 极速自测执行异常: {ex.Message}");
                 await ShowNativeAlertAsync("极速自测异常", ex.Message, okText: "关闭", isSuccess: false, subtitle: "执行异常");
+                await DismissBusyProgressAsync(afterModal: true);
             }
             finally
             {
@@ -2015,12 +2081,14 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                         isSuccess: false,
                         subtitle: "回滚状态提示");
                 }
+                await DismissBusyProgressAsync(afterModal: true);
             }
             catch (Exception ex)
             {
                 CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Rollback error" : "卸载回滚异常");
                 AppendLog($"[ERROR] 卸载异常: {ex.Message}");
                 await ShowNativeAlertAsync("卸载回滚异常", ex.Message, okText: "关闭", isSuccess: false, subtitle: "执行异常");
+                await DismissBusyProgressAsync(afterModal: true);
             }
             finally
             {
@@ -2116,12 +2184,14 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     okText: "我知道了",
                     isSuccess: true,
                     subtitle: "网络急救成功");
+                await DismissBusyProgressAsync(afterModal: true);
             }
             catch (Exception ex)
             {
                 CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Emergency rescue error" : "脱困执行异常");
                 AppendLog("[异常] " + ex.Message);
                 await ShowNativeAlertAsync("脱困执行异常", ex.Message, okText: "确定", isSuccess: false, subtitle: "执行异常");
+                await DismissBusyProgressAsync(afterModal: true);
             }
             finally
             {
@@ -2282,10 +2352,11 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 CompleteBusyTask(StatusTone.Success, "全链路回归体检完成 (FAIL=0)");
                 if (!_busyFinished || (_busyElapsedTimer != null && _busyElapsedTimer.IsEnabled) || _busyProgressPercent != 100 || BusyProgressBar.IsIndeterminate)
                     throw new InvalidOperationException("CompleteBusyTask failed to freeze timer and snap progress to 100%");
+                await DismissBusyProgressAsync(afterModal: true);
                 SetBusy(false);
                 if (BusyProgressPanel.Visibility != Visibility.Collapsed)
                     throw new InvalidOperationException("SetBusy(false) failed to collapse BusyProgressPanel");
-                report.Add("[PASS] Execution progress strip lifecycle verified (milestone -> freeze on complete -> collapse)");
+                report.Add("[PASS] Execution progress strip lifecycle verified (milestone -> freeze on complete -> smooth dismiss -> collapse)");
 
                 // 5. Test embedded payload extraction into isolated sandbox folder
                 string sandboxExtractDir = Path.Combine(outDir, "extracted-payload");
