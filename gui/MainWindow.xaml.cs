@@ -43,6 +43,7 @@ namespace AiNetGuard.Gui
         private BusyOperationKind _busyOpKind = BusyOperationKind.None;
         private bool _busyFinished;
         private string _busyStageLabel = "";
+        private string _lastBusyClock = "";
         private int? _busyProgressPercent;
 
         private LiveSystemSnapshot _snapshot;
@@ -399,6 +400,27 @@ namespace AiNetGuard.Gui
                 _draftPolicy = loaded.Clone();
             }
 
+            SyncUiFromState();
+        }
+
+        private async Task RefreshDashboardAsync(bool reloadPolicy)
+        {
+            string currentV2Input = V2rayNPathBox?.Text?.Trim() ?? "";
+            bool needReload = reloadPolicy || _draftPolicy == null || _appliedPolicy == null;
+            var probed = await Task.Run(() =>
+            {
+                LiveSystemSnapshot snap = SystemProbeService.Probe(DefaultInstallRoot, currentV2Input);
+                GuardPolicy loaded = (needReload || !snap.IsDeployed)
+                    ? SystemProbeService.LoadOrInferPolicy(DefaultInstallRoot, snap)
+                    : null;
+                return Tuple.Create(snap, loaded);
+            });
+            _snapshot = probed.Item1;
+            if (probed.Item2 != null)
+            {
+                _appliedPolicy = probed.Item2.Clone();
+                _draftPolicy = probed.Item2.Clone();
+            }
             SyncUiFromState();
         }
 
@@ -1121,6 +1143,7 @@ namespace AiNetGuard.Gui
             {
                 _busyOpKind = opKind;
                 _busyFinished = false;
+                _lastBusyClock = "";
                 _busyStageLabel = string.IsNullOrWhiteSpace(statusText)
                     ? (LocalizationService.IsEnglish ? "Working..." : "正在执行...")
                     : statusText.Trim();
@@ -1163,8 +1186,16 @@ namespace AiNetGuard.Gui
 
                 if (_busyElapsedTimer == null)
                 {
-                    _busyElapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-                    _busyElapsedTimer.Tick += (_, __) => RenderBusyProgressUi();
+                    _busyElapsedTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(200) };
+                    _busyElapsedTimer.Tick += (_, __) =>
+                    {
+                        if (!_isBusy || _busyFinished) return;
+                        string nowClock = FormatElapsedClock(_busyStopwatch != null ? _busyStopwatch.Elapsed : TimeSpan.Zero);
+                        if (!string.Equals(nowClock, _lastBusyClock, StringComparison.Ordinal))
+                        {
+                            RenderBusyProgressUi();
+                        }
+                    };
                 }
                 _busyElapsedTimer.Start();
                 RenderBusyProgressUi();
@@ -1176,6 +1207,7 @@ namespace AiNetGuard.Gui
                 _busyOpKind = BusyOperationKind.None;
                 _busyFinished = false;
                 _busyStageLabel = "";
+                _lastBusyClock = "";
                 _busyProgressPercent = null;
                 if (BusyProgressBar != null)
                 {
@@ -1298,6 +1330,7 @@ namespace AiNetGuard.Gui
             if (!_isBusy) return;
             TimeSpan elapsed = _busyStopwatch != null ? _busyStopwatch.Elapsed : TimeSpan.Zero;
             string clock = FormatElapsedClock(elapsed);
+            _lastBusyClock = clock;
             bool en = LocalizationService.IsEnglish;
 
             if (BusyProgressStageText != null)
@@ -1662,7 +1695,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 }
 
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
-                RefreshDashboard(reloadPolicy: true);
+                await RefreshDashboardAsync(reloadPolicy: true);
 
                 if (code == 0)
                 {
@@ -1724,7 +1757,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 }
 
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
-                RefreshDashboard(reloadPolicy: false);
+                await RefreshDashboardAsync(reloadPolicy: false);
                 string elapsed = FormatElapsedClock(_busyStopwatch?.Elapsed ?? TimeSpan.Zero);
                 CompleteBusyTask(code == 0 ? StatusTone.Success : StatusTone.Warning,
                     code == 0
@@ -1770,7 +1803,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 }
 
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
-                RefreshDashboard(reloadPolicy: false);
+                await RefreshDashboardAsync(reloadPolicy: false);
                 string elapsed = FormatElapsedClock(_busyStopwatch?.Elapsed ?? TimeSpan.Zero);
                 CompleteBusyTask(code == 0 ? StatusTone.Success : StatusTone.Warning,
                     code == 0
@@ -1822,7 +1855,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     args.Add(v2Root);
                 }
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
-                RefreshDashboard(reloadPolicy: true);
+                await RefreshDashboardAsync(reloadPolicy: true);
                 CompleteBusyTask(code == 0 ? StatusTone.Success : StatusTone.Warning,
                     enableAction
                         ? (LocalizationService.IsEnglish ? "Auto system proxy enabled" : "已开启 Windows 自动系统代理")
@@ -1892,7 +1925,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     if (!string.IsNullOrEmpty(line)) regressionOutput.Enqueue(line);
                 };
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(regScript, args, onRegressionLine);
-                RefreshDashboard(reloadPolicy: false);
+                await RefreshDashboardAsync(reloadPolicy: false);
 
                 string regOutput = string.Join("\n", regressionOutput);
                 int skipped = 0;
@@ -1967,7 +2000,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 var args = new List<string>();
 
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(leakScript, args, AppendLog);
-                RefreshDashboard(reloadPolicy: false);
+                await RefreshDashboardAsync(reloadPolicy: false);
 
                 if (code == 0)
                 {
@@ -2059,7 +2092,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     new[] { "-Root", DefaultInstallRoot },
                     AppendLog);
 
-                RefreshDashboard(reloadPolicy: true);
+                await RefreshDashboardAsync(reloadPolicy: true);
                 if (code == 0)
                 {
                     CompleteBusyTask(StatusTone.Success, LocalizationService.IsEnglish ? "Rollback complete" : "已完整卸载并恢复系统初始状态");
@@ -2173,7 +2206,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 }
 
                 _draftPolicy?.DisableAll();
-                RefreshDashboard(reloadPolicy: true);
+                await RefreshDashboardAsync(reloadPolicy: true);
                 CompleteBusyTask(exitCode == 0 ? StatusTone.Success : StatusTone.Warning,
                     LocalizationService.IsEnglish ? "Emergency rescue complete" : "应急网络脱困已完成");
                 AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 应急网络脱困完成 (exit={exitCode}) ==========");
