@@ -1010,3 +1010,13 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
    - 底部操作栏上方新增独立可折叠执行进度区 `BusyProgressPanel`（空闲零开销折叠；执行时展示完整阶段标题、右侧等宽 `百分比 · mm:ss` 计时与 7 px 扁平圆角 `BusyProgressBar` 平滑动画），为全部 8 类 GUI 操作映射真实日志里程碑（仅等待后台写锁时切换不确定态），移除不准确的“约需 25 秒”固定预估。
    - 新增 `CompleteBusyTask`（在任何完成/异常弹窗打开前立即停表并定格 100%）与统一的 `DismissBusyProgressAsync`（无弹窗任务停留 750 ms、有弹窗任务在用户关闭弹窗后停留 380 ms，随后以 `ScaleY + Opacity` 240 ms 平滑折叠收起），消除不同任务收尾割裂与突然消失感；WPF 冒烟测试第 9 项同步校验完整生命周期与 `gui-preview-busy.png` 渲染。
 6. **版本升级至 `v5.10.0` 并补齐单测与发布说明（`docs/releases/v5.10.0.md`、`tests/test-system-proxy-and-chain.ps1`）**。
+
+---
+
+### 16.30 v5.10.1：策略应用与严格 DoH 回读加固、CI Action SHA 锁定与补丁发版（2026-12-10）
+
+合入 PR #9（经 `relaypass-qoder` 对齐 `v5.10.0` 并通过双引擎及 CI 验证）后发布维护补丁版 `v5.10.1`：
+
+1. **严格 NRPT DoH 强制回读校验（`scripts/lib-guard-common.ps1`、`scripts/01-dns-hardening.ps1`、`scripts/14-apply-policy.ps1`）**：抽离 `Set-GuardStrictNrptDoh`，取消静默 `catch { }`，在策略提交前校验 DoH 模板、`AutoUpgrade`、`AllowFallbackToUdp=false`、全局 NRPT 规则及活跃物理网卡 IPv4 DNS `1.1.1.1`。
+2. **修复失败传播与部分变更告警（`scripts/07-mode.ps1`、`scripts/14-apply-policy.ps1`、`gui/MainWindow.xaml.cs`）**：透传 `07-mode.ps1` 自动修复失败与 `02-killswitch.ps1` 修复退出码，在事务状态增加 `SystemChangesStarted` 以便未提交时提示部分设置可能已变更；GUI 策略应用失败分支统一为中英双语提示 + `StatusTone.Danger`。
+3. **CI 供应链加固与 PowerShell 7 全量单测（`.github/workflows/ci.yml`、`.github/workflows/release-exe.yml`、`.github/dependabot.yml`、`SECURITY.md`）**：全部 Action 锁定不可变 Commit SHA、`release-exe.yml` 关闭 `persist-credentials`、`ci.yml` 新增运行全部 3 套脚本单测的 `PowerShell 7 Regression` Job，并更新 `SECURITY.md` 支持版本表至 `v5.10.x`。

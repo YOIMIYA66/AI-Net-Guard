@@ -100,3 +100,4 @@ git tag v5.8.x ─> .github/workflows/release-exe.yml ─> GitHub Release（自�
 | [`docs/releases/v5.10.0.md`](releases/v5.10.0.md) | v5.10.0 发布说明（默认自动设置系统代理与 `AutoSystemProxy` 持久化、Xray/sing-box 链式出站解析、候选节点 `DbStamp` 自动刷新与 GUI 一键按钮、Chrome/Edge WebRTC 键名修复与 Chrome 隐私加固、全局写锁无变更免拿锁与 120s 分段等待） |
 
 `dist/release-notes-v*.md` 是同样内容的工作副本，发版前需核对两者哈希一致；**以 `docs/releases/` 为权威来源**。
+| [`docs/releases/v5.10.1.md`](releases/v5.10.1.md) | v5.10.1 发布说明（策略事务与严格 DoH 回读校验、修复失败传播、GitHub Actions SHA 锁定与 PowerShell 7 CI 门禁） |
