@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.10 - step 2: static default-deny firewall + CN & TUN allowlist.
+    AI-Net-Guard v5.10.0 - step 2: static default-deny firewall + CN & TUN allowlist.
 
 .DESCRIPTION
     Configures Windows Defender Firewall for the v5.1 zero-switch static guard:
@@ -124,7 +124,7 @@ function Get-NodeEndpoint {
 
 Assert-Admin
 
-$ksWriteLock = Enter-GuardWriteLock -TimeoutMs 30000
+$ksWriteLock = Enter-GuardWriteLock -TimeoutMs 120000
 try {
 
 $BackupDir = Join-Path $Root 'backup'

@@ -18,6 +18,9 @@ namespace AiNetGuard.Gui.Services
         public const string PayloadResourceName = "AiNetGuard.Payload.zip";
         private const string GlobalWriteLockName = @"Global\AI-Net-Guard-PolicyEngine";
 
+        private const int GlobalWriteLockDefaultTimeoutMs = 120000;
+        private const int GlobalWriteLockPollSliceMs = 3000;
+
         public static bool HasEmbeddedPayload()
         {
             using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(PayloadResourceName))
@@ -26,7 +29,7 @@ namespace AiNetGuard.Gui.Services
             }
         }
 
-        private static Mutex AcquireGlobalWriteLock(int timeoutMs = 30000)
+        private static Mutex AcquireGlobalWriteLock(int timeoutMs = GlobalWriteLockDefaultTimeoutMs, Action<string> onLog = null)
         {
             var identity = WindowsIdentity.GetCurrent();
             bool isAdmin = identity != null && new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
@@ -43,17 +46,40 @@ namespace AiNetGuard.Gui.Services
             bool acquired = false;
             try
             {
-                try
+                var sw = Stopwatch.StartNew();
+                int nextLogSec = 5;
+                int totalSec = Math.Max(1, (timeoutMs + 999) / 1000);
+                while (true)
                 {
-                    acquired = mtx.WaitOne(timeoutMs);
-                }
-                catch (AbandonedMutexException)
-                {
-                    acquired = true;
+                    int remainingMs = timeoutMs - (int)sw.ElapsedMilliseconds;
+                    if (remainingMs <= 0)
+                    {
+                        break;
+                    }
+                    int sliceMs = Math.Min(remainingMs, GlobalWriteLockPollSliceMs);
+                    try
+                    {
+                        acquired = mtx.WaitOne(sliceMs);
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        acquired = true;
+                    }
+                    if (acquired)
+                    {
+                        break;
+                    }
+
+                    int elapsedSec = (int)sw.Elapsed.TotalSeconds;
+                    if (elapsedSec >= nextLogSec)
+                    {
+                        onLog?.Invoke($"[载荷引擎] 检测到后台自愈/同步任务正在执行，等待全局写入锁释放... (已等待 {elapsedSec}s / {totalSec}s)");
+                        nextLogSec = elapsedSec + 5;
+                    }
                 }
                 if (!acquired)
                 {
-                    throw new TimeoutException($"等待全局写入锁超时 ({GlobalWriteLockName})");
+                    throw new TimeoutException($"等待全局写入锁超时 ({GlobalWriteLockName}, 已等待 {totalSec}s)");
                 }
                 return mtx;
             }
@@ -67,17 +93,41 @@ namespace AiNetGuard.Gui.Services
         private static bool BytesSha256MatchFile(byte[] content, string existingPath)
         {
             if (!File.Exists(existingPath)) return false;
-            byte[] existingBytes = File.ReadAllBytes(existingPath);
-            if (existingBytes.Length != content.Length) return false;
-            using (var sha = SHA256.Create())
+            try
             {
-                byte[] h1 = sha.ComputeHash(content);
-                byte[] h2 = sha.ComputeHash(existingBytes);
-                for (int i = 0; i < h1.Length; i++)
+                byte[] existingBytes = File.ReadAllBytes(existingPath);
+                if (existingBytes.Length != content.Length) return false;
+                using (var sha = SHA256.Create())
                 {
-                    if (h1[i] != h2[i]) return false;
+                    byte[] h1 = sha.ComputeHash(content);
+                    byte[] h2 = sha.ComputeHash(existingBytes);
+                    for (int i = 0; i < h1.Length; i++)
+                    {
+                        if (h1[i] != h2[i]) return false;
+                    }
+                    return true;
                 }
-                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool ShouldPreserveNewerCnList(string entryName, DateTime entryLastWriteUtc, string destPath)
+        {
+            if (!string.Equals(entryName, "cn-ipv4.txt", StringComparison.OrdinalIgnoreCase) || !File.Exists(destPath))
+            {
+                return false;
+            }
+            try
+            {
+                var fi = new FileInfo(destPath);
+                return fi.Length >= 50000 && fi.LastWriteTimeUtc > entryLastWriteUtc;
+            }
+            catch
+            {
+                return false;
             }
         }
 
@@ -103,82 +153,105 @@ namespace AiNetGuard.Gui.Services
                     return 0;
                 }
 
-                Mutex writeLock = AcquireGlobalWriteLock(30000);
+                // Read-only pre-scan: skip acquiring the cross-process write lock when all payload files
+                // already match on disk (e.g., Sync Candidates / Quick Verify / System Proxy toggle).
+                var pendingWrites = new List<Tuple<string, string, DateTime, byte[]>>();
+                using (var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false))
+                {
+                    foreach (ZipArchiveEntry entry in archive.Entries)
+                    {
+                        if (string.IsNullOrEmpty(entry.Name)) continue;
+
+                        string destPath = Path.GetFullPath(Path.Combine(installRoot, entry.FullName));
+                        if (!destPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue; // Prevent Zip-Slip
+                        }
+
+                        DateTime entryWriteUtc = entry.LastWriteTime.UtcDateTime;
+                        if (ShouldPreserveNewerCnList(entry.Name, entryWriteUtc, destPath))
+                        {
+                            skippedCount++;
+                            continue;
+                        }
+
+                        byte[] entryBytes;
+                        using (Stream entryStream = entry.Open())
+                        using (var ms = new MemoryStream())
+                        {
+                            entryStream.CopyTo(ms);
+                            entryBytes = ms.ToArray();
+                        }
+
+                        if (BytesSha256MatchFile(entryBytes, destPath))
+                        {
+                            skippedCount++;
+                            continue;
+                        }
+
+                        pendingWrites.Add(Tuple.Create(entry.Name, destPath, entryWriteUtc, entryBytes));
+                    }
+                }
+
+                if (pendingWrites.Count == 0)
+                {
+                    onLog?.Invoke($"[载荷引擎] 组件已是最新，跳过写入：更新 0 个，跳过未变更 {skippedCount} 个 ({installRoot})");
+                    return skippedCount;
+                }
+
+                Mutex writeLock = AcquireGlobalWriteLock(GlobalWriteLockDefaultTimeoutMs, onLog);
                 try
                 {
                     int pid = Process.GetCurrentProcess().Id;
-                    using (var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false))
+                    foreach (var item in pendingWrites)
                     {
-                        foreach (ZipArchiveEntry entry in archive.Entries)
+                        string entryName = item.Item1;
+                        string destPath = item.Item2;
+                        DateTime entryWriteUtc = item.Item3;
+                        byte[] entryBytes = item.Item4;
+
+                        // Re-verify under the lock in case another process updated the same file while we waited.
+                        if (ShouldPreserveNewerCnList(entryName, entryWriteUtc, destPath) ||
+                            BytesSha256MatchFile(entryBytes, destPath))
                         {
-                            if (string.IsNullOrEmpty(entry.Name)) continue;
+                            skippedCount++;
+                            continue;
+                        }
 
-                            string destPath = Path.GetFullPath(Path.Combine(installRoot, entry.FullName));
-                            if (!destPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+                        string destDir = Path.GetDirectoryName(destPath);
+                        if (!string.IsNullOrEmpty(destDir) && !Directory.Exists(destDir))
+                        {
+                            Directory.CreateDirectory(destDir);
+                        }
+
+                        if (File.Exists(destPath))
+                        {
+                            FileAttributes attrs = File.GetAttributes(destPath);
+                            if ((attrs & FileAttributes.ReadOnly) != 0)
                             {
-                                continue; // Prevent Zip-Slip
+                                File.SetAttributes(destPath, attrs & ~FileAttributes.ReadOnly);
                             }
+                        }
 
-                            // Preserve newer user-refreshed cn-ipv4.txt if already healthy (>=50KB and newer than embedded entry)
-                            if (string.Equals(entry.Name, "cn-ipv4.txt", StringComparison.OrdinalIgnoreCase) && File.Exists(destPath))
-                            {
-                                var fi = new FileInfo(destPath);
-                                if (fi.Length >= 50000 && fi.LastWriteTimeUtc > entry.LastWriteTime.UtcDateTime)
-                                {
-                                    skippedCount++;
-                                    continue;
-                                }
-                            }
-
-                            byte[] entryBytes;
-                            using (Stream entryStream = entry.Open())
-                            using (var ms = new MemoryStream())
-                            {
-                                entryStream.CopyTo(ms);
-                                entryBytes = ms.ToArray();
-                            }
-
-                            if (BytesSha256MatchFile(entryBytes, destPath))
-                            {
-                                skippedCount++;
-                                continue;
-                            }
-
-                            string destDir = Path.GetDirectoryName(destPath);
-                            if (!string.IsNullOrEmpty(destDir) && !Directory.Exists(destDir))
-                            {
-                                Directory.CreateDirectory(destDir);
-                            }
-
+                        string tmpPath = destPath + ".tmp." + pid;
+                        try
+                        {
+                            File.WriteAllBytes(tmpPath, entryBytes);
                             if (File.Exists(destPath))
                             {
-                                FileAttributes attrs = File.GetAttributes(destPath);
-                                if ((attrs & FileAttributes.ReadOnly) != 0)
-                                {
-                                    File.SetAttributes(destPath, attrs & ~FileAttributes.ReadOnly);
-                                }
+                                File.Replace(tmpPath, destPath, null);
                             }
-
-                            string tmpPath = destPath + ".tmp." + pid;
-                            try
+                            else
                             {
-                                File.WriteAllBytes(tmpPath, entryBytes);
-                                if (File.Exists(destPath))
-                                {
-                                    File.Replace(tmpPath, destPath, null);
-                                }
-                                else
-                                {
-                                    File.Move(tmpPath, destPath);
-                                }
+                                File.Move(tmpPath, destPath);
                             }
-                            catch
-                            {
-                                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
-                                throw;
-                            }
-                            updatedCount++;
                         }
+                        catch
+                        {
+                            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                            throw;
+                        }
+                        updatedCount++;
                     }
                 }
                 finally

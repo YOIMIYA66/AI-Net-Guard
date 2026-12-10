@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.9.10 - rollback & baseline restore (100% thorough uninstaller)
+# AI-Net-Guard v5.10.0 - rollback & baseline restore (100% thorough uninstaller)
 [CmdletBinding()]
 param(
     [string]$Root = 'C:\AI-Net-Guard',
@@ -24,7 +24,7 @@ function Log ($msg) {
 }
 
 $DohServer = '223.5.5.5'
-Log ('AI-Net-Guard v5.9.10 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
+Log ('AI-Net-Guard v5.10.0 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
 Log ('user: ' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
 
 # ------------------------------------------------------------------ admin check
@@ -53,7 +53,7 @@ if (-not $libBrowserRb) {
 $rollbackErrors = New-Object System.Collections.Generic.List[string]
 $rbWriteLock = $null
 if (Get-Command Enter-GuardWriteLock -ErrorAction SilentlyContinue) {
-    $rbWriteLock = Enter-GuardWriteLock -TimeoutMs 30000
+    $rbWriteLock = Enter-GuardWriteLock -TimeoutMs 120000
 }
 try {
 

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.9.10 - maintenance: re-sync node allow rule after switching proxy node or core.
+    AI-Net-Guard v5.10.0 - maintenance: re-sync node allow rule after switching proxy node or core.
 
 .DESCRIPTION
     Note: In v5.4, 07-mode.ps1 automatically syncs AI-Guard-Allow-Node-TCP/UDP
@@ -528,7 +528,7 @@ if (-not $isAdmin) { throw 'run elevated to modify firewall rules' }
 
 $syncWriteLock = $null
 if (Get-Command Enter-GuardWriteLock -ErrorAction SilentlyContinue) {
-    $syncWriteLock = Enter-GuardWriteLock -TimeoutMs 30000
+    $syncWriteLock = Enter-GuardWriteLock -TimeoutMs 120000
 }
 try {
 

@@ -339,6 +339,17 @@ try {
         $st = [System.IO.File]::ReadAllText((Join-Path $repoRoot $sf), [System.Text.Encoding]::UTF8)
         Assert-True ($st -match 'Get-GuardProxyConfigEndpoints') ($sf + ' routes outbound parsing through Get-GuardProxyConfigEndpoints')
     }
+
+    # ------------------------------------------------------------------ 7. Global Write Lock contention hardening (v5.10.0)
+    $payloadCs = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\Services\PayloadAndRunnerService.cs'), [System.Text.Encoding]::UTF8)
+    Assert-True ($payloadCs -match 'GlobalWriteLockDefaultTimeoutMs\s*=\s*120000') 'PayloadAndRunnerService raises global write lock timeout to 120s'
+    Assert-True ($payloadCs -match 'pendingWrites\.Count\s*==\s*0' -and ($payloadCs.IndexOf('pendingWrites.Count == 0') -lt $payloadCs.IndexOf('AcquireGlobalWriteLock(GlobalWriteLockDefaultTimeoutMs'))) 'ExtractEmbeddedPayload skips acquiring global write lock when 0 files differ'
+    Assert-True ($payloadCs -match 'GlobalWriteLockPollSliceMs' -and $payloadCs -match 'mtx\.WaitOne\(sliceMs\)') 'AcquireGlobalWriteLock polls in slices with progress logging'
+
+    $libText = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\lib-guard-common.ps1'), [System.Text.Encoding]::UTF8)
+    Assert-True ($libText -match '\[int\]\$TimeoutMs\s*=\s*120000') 'lib-guard-common.ps1 defaults Enter-GuardWriteLock timeout to 120s'
+    Assert-True ($applyText -match 'Enter-GuardWriteLock\s+-TimeoutMs\s+120000') '14-apply-policy.ps1 waits up to 120s for global write lock'
+    Assert-True ($mode07Text -match 'Enter-GuardWriteLock\s+-TimeoutMs\s+90000') '07-mode.ps1 waits up to 90s for global write lock'
 }
 finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
