@@ -72,6 +72,14 @@ if (-not (Test-Path -LiteralPath $libCommon)) {
 }
 . $libCommon
 
+$libBrowserApply = Get-PolicyScriptPath 'lib-browser-policy.ps1'
+if (-not (Test-Path -LiteralPath $libBrowserApply)) {
+    Write-Host ('[!] lib-browser-policy.ps1 not found: ' + $libBrowserApply) -ForegroundColor Red
+    Write-Host '    refusing to write Chrome/Edge policies without the shared policy names.' -ForegroundColor Red
+    exit 1
+}
+. $libBrowserApply
+
 function Write-Step([string]$msg) { Write-Host ('[+] ' + $msg) -ForegroundColor Cyan }
 function Write-Ok([string]$msg)   { Write-Host ('    [OK] ' + $msg) -ForegroundColor Green }
 function Write-Note([string]$msg) { Write-Host ('    [i]  ' + $msg) -ForegroundColor DarkGray }
@@ -946,8 +954,6 @@ else {
 
     # 2c. BlockWebRtcLeak (physical NIC STUN/TURN firewall rules + LocalIP subnet rules + 15-webrtc-browser-shield + Chrome/Edge policy)
     $wrtcPorts = @(Get-StunGuardPortStrings)
-    $cPolKey = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
-    $ePolKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
     $shieldScript = Get-PolicyScriptPath '15-webrtc-browser-shield.ps1'
     $ruleWrtcUdp = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-UDP' -ErrorAction SilentlyContinue
     $ruleWrtcTcp = Get-NetFirewallRule -Name 'AI-Guard-Block-WebRTC-TCP' -ErrorAction SilentlyContinue
@@ -1013,12 +1019,17 @@ else {
             }
         }
         try {
-            if (-not (Test-Path -LiteralPath $cPolKey)) { New-Item -Path $cPolKey -Force | Out-Null }
-            New-ItemProperty -Path $cPolKey -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-            if (-not (Test-Path -LiteralPath $ePolKey)) { New-Item -Path $ePolKey -Force | Out-Null }
-            New-ItemProperty -Path $ePolKey -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-            New-ItemProperty -Path $ePolKey -Name 'WebRtcLocalhostIpHandling' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
+            $wrtcChanged = @(Set-GuardBrowserWebRtcPolicy -Root $Root)
+            foreach ($c in $wrtcChanged) { Write-Note $c }
         } catch { }
+        foreach ($conf in @(Get-GuardBrowserPolicyConflict)) {
+            Write-Warn ('read-only conflict (not modified): ' + $conf.Key + ' ' + $conf.Name + ' = ' + $conf.Detail)
+        }
+        $wrtcSt = Get-GuardBrowserWebRtcStatus -Root $Root
+        $edgeRow = @($wrtcSt.Rows | Where-Object { $_.Browser -eq 'Edge' })[0]
+        if ($edgeRow.Applicability -ne 'Applies') {
+            Write-Warn ('Edge ' + $edgeRow.PolicyName + ' is configured but is NOT applied: ' + $edgeRow.ApplicabilityNote)
+        }
         Write-Ok 'BlockWebRtcLeak = ON (physical NIC + LocalIP subnet + browser shield + Chrome/Edge policy)'
     }
     else {
@@ -1038,27 +1049,10 @@ else {
                 Disable-NetFirewallRule -ErrorAction SilentlyContinue
         } catch { }
         try {
-            if (Test-Path -LiteralPath $cPolKey) {
-                if ($dnsBackup -and ($dnsBackup.PSObject.Properties.Name -contains 'ChromeWebRtcPolicy') -and $null -ne $dnsBackup.ChromeWebRtcPolicy) {
-                    New-ItemProperty -Path $cPolKey -Name 'WebRtcIPHandlingPolicy' -Value ([string]$dnsBackup.ChromeWebRtcPolicy) -PropertyType String -Force | Out-Null
-                }
-                else {
-                    Remove-ItemProperty -Path $cPolKey -Name 'WebRtcIPHandlingPolicy' -ErrorAction SilentlyContinue
-                }
-            }
-            if (Test-Path -LiteralPath $ePolKey) {
-                if ($dnsBackup -and ($dnsBackup.PSObject.Properties.Name -contains 'EdgeWebRtcPolicy') -and $null -ne $dnsBackup.EdgeWebRtcPolicy) {
-                    New-ItemProperty -Path $ePolKey -Name 'WebRtcIPHandlingPolicy' -Value ([string]$dnsBackup.EdgeWebRtcPolicy) -PropertyType String -Force | Out-Null
-                }
-                else {
-                    Remove-ItemProperty -Path $ePolKey -Name 'WebRtcIPHandlingPolicy' -ErrorAction SilentlyContinue
-                }
-                if ($dnsBackup -and ($dnsBackup.PSObject.Properties.Name -contains 'EdgeWebRtcLocalhost') -and $null -ne $dnsBackup.EdgeWebRtcLocalhost) {
-                    New-ItemProperty -Path $ePolKey -Name 'WebRtcLocalhostIpHandling' -Value ([string]$dnsBackup.EdgeWebRtcLocalhost) -PropertyType String -Force | Out-Null
-                }
-                else {
-                    Remove-ItemProperty -Path $ePolKey -Name 'WebRtcLocalhostIpHandling' -ErrorAction SilentlyContinue
-                }
+            $rb = Remove-GuardBrowserWebRtcPolicy -Root $Root -BackupObject $dnsBackup
+            foreach ($c in @($rb.Changed)) { Write-Note $c }
+            foreach ($lg in @($rb.LegacyIgnored)) {
+                Write-Note ('ignored historical backup field ' + $lg.Field + ' = ' + $lg.Value + ' (' + $GuardBrowserPolicy.LegacyWebRtcName + ' is never restored)')
             }
         } catch { }
         Write-Ok 'BlockWebRtcLeak = OFF (WebRTC STUN block rules disabled & browser policies restored)'

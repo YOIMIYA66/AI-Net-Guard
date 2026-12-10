@@ -609,8 +609,8 @@ namespace AiNetGuard.Gui.Models
                 BadgeTextZh = "推荐开启",
                 BadgeTextEn = "Recommended",
                 IsRecommended = true,
-                SummaryZh = "在物理网卡出站方向封锁 STUN/TURN 常见端口（UDP/TCP 3478/5349/19302-19309）并锁定 Chrome/Edge WebRtcIPHandlingPolicy=disable_non_proxied_udp，同时防护 VLESS 与 Hysteria2/sing-box 下真实公网 IP 泄漏。",
-                SummaryEn = "Blocks outbound STUN/TURN ports (3478/5349/19302-19309) on physical adapters and enforces Chrome/Edge WebRtcIPHandlingPolicy=disable_non_proxied_udp, stopping real IP leaks across both VLESS and Hysteria2."
+                SummaryZh = "在物理网卡出站方向封锁 STUN/TURN 常见端口（UDP/TCP 3478/5349/19302-19309），并写入 Chrome WebRtcIPHandling 与 Edge WebRtcLocalhostIpHandling = disable_non_proxied_udp，同时防护 VLESS 与 Hysteria2/sing-box 下真实公网 IP 泄漏。注意：Edge 登录 Microsoft 个人账户的配置文件不会应用该浏览器策略，此时由防火墙层单独承担防护。",
+                SummaryEn = "Blocks outbound STUN/TURN ports (3478/5349/19302-19309) on physical adapters and writes Chrome WebRtcIPHandling plus Edge WebRtcLocalhostIpHandling = disable_non_proxied_udp, stopping real IP leaks across both VLESS and Hysteria2. Note: Edge does not apply this browser policy to a profile signed in with a Microsoft account, where the firewall layer alone provides the protection."
             },
 
             new FeatureToggleItem

@@ -40,6 +40,16 @@ foreach ($cand in @((Join-Path $PSScriptRoot 'lib-guard-common.ps1'), (Join-Path
 }
 if ($libCommonRb) { . $libCommonRb }
 
+$libBrowserRb = ''
+foreach ($cand in @((Join-Path $PSScriptRoot 'lib-browser-policy.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-browser-policy.ps1'), (Join-Path $Root 'lib-browser-policy.ps1'))) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libBrowserRb = $cand; break }
+}
+if (-not $libBrowserRb) {
+    Log 'ERROR: lib-browser-policy.ps1 missing - refusing to touch Chrome/Edge policies without the shared policy names'
+    exit 2
+}
+. $libBrowserRb
+
 $rollbackErrors = New-Object System.Collections.Generic.List[string]
 $rbWriteLock = $null
 if (Get-Command Enter-GuardWriteLock -ErrorAction SilentlyContinue) {
@@ -494,14 +504,6 @@ try {
         } catch { }
     }
     if (Test-Path -LiteralPath $cPolKey) {
-        $origChrome = if ($dnsBackupWrtc -and $dnsBackupWrtc.PSObject.Properties.Name -contains 'ChromeWebRtcPolicy') { $dnsBackupWrtc.ChromeWebRtcPolicy } else { $null }
-        if ($null -ne $origChrome) {
-            New-ItemProperty -Path $cPolKey -Name 'WebRtcIPHandlingPolicy' -Value ([string]$origChrome) -PropertyType String -Force | Out-Null
-            Log ('restored Chrome WebRtcIPHandlingPolicy: ' + $origChrome)
-        } else {
-            Remove-ItemProperty -Path $cPolKey -Name 'WebRtcIPHandlingPolicy' -ErrorAction SilentlyContinue
-            Log 'removed Chrome WebRtcIPHandlingPolicy (restore to default)'
-        }
         $origChromeDoh = if ($dnsBackupWrtc -and $dnsBackupWrtc.PSObject.Properties.Name -contains 'ChromeDohMode') { $dnsBackupWrtc.ChromeDohMode } else { $null }
         if ($null -ne $origChromeDoh) {
             New-ItemProperty -Path $cPolKey -Name 'DnsOverHttpsMode' -Value ([string]$origChromeDoh) -PropertyType String -Force | Out-Null
@@ -512,21 +514,6 @@ try {
         }
     }
     if (Test-Path -LiteralPath $ePolKey) {
-        $origEdge = if ($dnsBackupWrtc -and $dnsBackupWrtc.PSObject.Properties.Name -contains 'EdgeWebRtcPolicy') { $dnsBackupWrtc.EdgeWebRtcPolicy } else { $null }
-        $origEdgeLo = if ($dnsBackupWrtc -and $dnsBackupWrtc.PSObject.Properties.Name -contains 'EdgeWebRtcLocalhost') { $dnsBackupWrtc.EdgeWebRtcLocalhost } else { $null }
-        if ($null -ne $origEdge) {
-            New-ItemProperty -Path $ePolKey -Name 'WebRtcIPHandlingPolicy' -Value ([string]$origEdge) -PropertyType String -Force | Out-Null
-            Log ('restored Edge WebRtcIPHandlingPolicy: ' + $origEdge)
-        } else {
-            Remove-ItemProperty -Path $ePolKey -Name 'WebRtcIPHandlingPolicy' -ErrorAction SilentlyContinue
-            Log 'removed Edge WebRtcIPHandlingPolicy (restore to default)'
-        }
-        if ($null -ne $origEdgeLo) {
-            New-ItemProperty -Path $ePolKey -Name 'WebRtcLocalhostIpHandling' -Value ([string]$origEdgeLo) -PropertyType String -Force | Out-Null
-        } else {
-            Remove-ItemProperty -Path $ePolKey -Name 'WebRtcLocalhostIpHandling' -ErrorAction SilentlyContinue
-            Log 'removed Edge WebRtcLocalhostIpHandling (restore to default)'
-        }
         $origEdgeDoh = if ($dnsBackupWrtc -and $dnsBackupWrtc.PSObject.Properties.Name -contains 'EdgeDohMode') { $dnsBackupWrtc.EdgeDohMode } else { $null }
         if ($null -ne $origEdgeDoh) {
             New-ItemProperty -Path $ePolKey -Name 'DnsOverHttpsMode' -Value ([string]$origEdgeDoh) -PropertyType String -Force | Out-Null
@@ -535,6 +522,15 @@ try {
             Remove-ItemProperty -Path $ePolKey -Name 'DnsOverHttpsMode' -ErrorAction SilentlyContinue
             Log 'removed Edge DnsOverHttpsMode (restore to default)'
         }
+    }
+
+    # WebRTC policies go through the shared library: it snapshots the registry first, applies
+    # the schema-aware restore plan, and never resurrects the unknown WebRtcIPHandlingPolicy
+    # name that pre-v5.9.11 backups still contain.
+    $rb = Remove-GuardBrowserWebRtcPolicy -Root $Root -BackupObject $dnsBackupWrtc
+    foreach ($c in @($rb.Changed)) { Log $c }
+    foreach ($lg in @($rb.LegacyIgnored)) {
+        Log ('ignored historical backup field ' + $lg.Field + ' = ' + $lg.Value + ' (' + $GuardBrowserPolicy.LegacyWebRtcName + ' is not a Chromium policy and is never restored)')
     }
 }
 catch {

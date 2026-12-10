@@ -93,6 +93,16 @@ if (-not $libCommonKs) {
 }
 . $libCommonKs
 
+$libBrowserKs = ''
+foreach ($cand in @((Join-Path $PSScriptRoot 'lib-browser-policy.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-browser-policy.ps1'), (Join-Path $Root 'lib-browser-policy.ps1'))) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libBrowserKs = $cand; break }
+}
+if (-not $libBrowserKs) {
+    Write-Host '[!] lib-browser-policy.ps1 missing - cannot write the Chrome/Edge WebRTC policy names' -ForegroundColor Red
+    exit 1
+}
+. $libBrowserKs
+
 function Assert-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $p = New-Object Security.Principal.WindowsPrincipal($id)
@@ -870,13 +880,7 @@ if (-not $SkipWebRtcBlock -and $physicalAll.Count -gt 0) {
     }
 
     try {
-        $cPolKey = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
-        $ePolKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
-        if (-not (Test-Path -LiteralPath $cPolKey)) { New-Item -Path $cPolKey -Force | Out-Null }
-        New-ItemProperty -Path $cPolKey -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-        if (-not (Test-Path -LiteralPath $ePolKey)) { New-Item -Path $ePolKey -Force | Out-Null }
-        New-ItemProperty -Path $ePolKey -Name 'WebRtcIPHandlingPolicy' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
-        New-ItemProperty -Path $ePolKey -Name 'WebRtcLocalhostIpHandling' -Value 'disable_non_proxied_udp' -PropertyType String -Force | Out-Null
+        Set-GuardBrowserWebRtcPolicy -Root $Root | Out-Null
     } catch { }
 }
 
