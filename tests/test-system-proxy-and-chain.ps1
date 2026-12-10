@@ -350,6 +350,14 @@ try {
     Assert-True ($libText -match '\[int\]\$TimeoutMs\s*=\s*120000') 'lib-guard-common.ps1 defaults Enter-GuardWriteLock timeout to 120s'
     Assert-True ($applyText -match 'Enter-GuardWriteLock\s+-TimeoutMs\s+120000') '14-apply-policy.ps1 waits up to 120s for global write lock'
     Assert-True ($mode07Text -match 'Enter-GuardWriteLock\s+-TimeoutMs\s+90000') '07-mode.ps1 waits up to 90s for global write lock'
+
+    $sync10Text = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\10-sync-node-rule.ps1'), [System.Text.Encoding]::UTF8)
+    Assert-True ($sync10Text -match 'ThreadPoolExecutor' -and $sync10Text -match 'ProxyHandler\(\{\}\)') '10-sync-node-rule.ps1 resolves candidate domains in parallel via direct DoH'
+    Assert-True ($sync10Text -match 'candidate scan complete:') '10-sync-node-rule.ps1 emits progress logs during candidate refresh'
+
+    $mainXamlText = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\MainWindow.xaml'), [System.Text.Encoding]::UTF8)
+    Assert-True ($mainXamlText -match 'x:Name="BusyProgressBar"') 'MainWindow.xaml defines BusyProgressBar in footer action bar'
+    Assert-True ($mainCsText -match 'UpdateBusyProgressFromLog' -and $mainCsText -match 'RenderBusyStatusPill') 'MainWindow.xaml.cs drives determinate/indeterminate progress bar and elapsed timer from log milestones'
 }
 finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

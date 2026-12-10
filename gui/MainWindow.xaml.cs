@@ -24,6 +24,10 @@ namespace AiNetGuard.Gui
         private readonly string _smokeTestOutDir;
         private readonly Dictionary<string, CheckBox> _toggleBoxes = new Dictionary<string, CheckBox>(StringComparer.OrdinalIgnoreCase);
         private DispatcherTimer _autoTelemetryTimer;
+        private DispatcherTimer _busyElapsedTimer;
+        private Stopwatch _busyStopwatch;
+        private string _busyBaseStatus = "";
+        private int? _busyProgressPercent;
 
         private LiveSystemSnapshot _snapshot;
         private GuardPolicy _appliedPolicy;
@@ -152,6 +156,7 @@ namespace AiNetGuard.Gui
         {
             base.OnClosed(e);
             _autoTelemetryTimer?.Stop();
+            _busyElapsedTimer?.Stop();
         }
 
         private async void MainWindow_ContentRendered(object sender, EventArgs e)
@@ -1081,6 +1086,7 @@ namespace AiNetGuard.Gui
             ApplyBtn.IsEnabled = !busy;
             UninstallBtn.IsEnabled = !busy && (_snapshot != null && (_snapshot.IsDeployed || _snapshot.BaselineExists));
             RegressionBtn.IsEnabled = !busy && (_snapshot != null && _snapshot.IsDeployed);
+            LeakCheckBtn.IsEnabled = !busy;
             RefreshBtn.IsEnabled = !busy;
             RescueBtn.IsEnabled = !busy;
             SyncNodeNowBtn.IsEnabled = !busy;
@@ -1095,14 +1101,141 @@ namespace AiNetGuard.Gui
                 cb.IsEnabled = !busy;
             }
 
-            if (busy && !string.IsNullOrEmpty(statusText))
+            if (busy)
             {
-                string shortText = statusText.Length > 20 ? statusText.Substring(0, 18) + "..." : statusText;
-                SetFooterStatusPill(shortText, statusText, StatusTone.Accent);
+                _busyBaseStatus = string.IsNullOrWhiteSpace(statusText)
+                    ? (LocalizationService.IsEnglish ? "Working..." : "正在执行...")
+                    : statusText.Trim();
+                _busyProgressPercent = null;
+                _busyStopwatch = Stopwatch.StartNew();
+
+                if (BusyProgressBar != null)
+                {
+                    BusyProgressBar.Visibility = Visibility.Visible;
+                    BusyProgressBar.IsIndeterminate = true;
+                    BusyProgressBar.Value = 0;
+                }
+
+                if (_busyElapsedTimer == null)
+                {
+                    _busyElapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+                    _busyElapsedTimer.Tick += (_, __) => RenderBusyStatusPill();
+                }
+                _busyElapsedTimer.Start();
+                RenderBusyStatusPill();
             }
-            else if (!busy)
+            else
             {
+                _busyElapsedTimer?.Stop();
+                _busyStopwatch?.Stop();
+                _busyBaseStatus = "";
+                _busyProgressPercent = null;
+                if (BusyProgressBar != null)
+                {
+                    BusyProgressBar.IsIndeterminate = false;
+                    BusyProgressBar.Value = 0;
+                    BusyProgressBar.Visibility = Visibility.Collapsed;
+                }
                 UpdateFooterHintAndButtons();
+            }
+        }
+
+        private void RenderBusyStatusPill()
+        {
+            if (!_isBusy) return;
+            int elapsedSec = _busyStopwatch != null ? (int)_busyStopwatch.Elapsed.TotalSeconds : 0;
+            string stage = _busyBaseStatus;
+            if (stage.Length > 22)
+            {
+                stage = stage.Substring(0, 20) + "...";
+            }
+            string pctText = _busyProgressPercent.HasValue ? $" ({_busyProgressPercent.Value}%)" : "";
+            string timeText = elapsedSec > 0 ? $" · {elapsedSec}s" : "";
+            SetFooterStatusPill(stage + pctText + timeText, _busyBaseStatus + pctText + timeText, StatusTone.Accent);
+        }
+
+        private void UpdateBusyProgressFromLog(string line)
+        {
+            if (!_isBusy || string.IsNullOrWhiteSpace(line)) return;
+
+            bool en = LocalizationService.IsEnglish;
+            int? nextPct = null;
+            string nextStage = null;
+
+            if (line.IndexOf("等待全局写入锁释放", StringComparison.Ordinal) >= 0)
+            {
+                nextStage = en ? "Waiting for background sync lock" : "等待后台自愈锁释放";
+            }
+            else if (line.IndexOf("[载荷引擎]", StringComparison.Ordinal) >= 0)
+            {
+                nextPct = 10;
+                nextStage = en ? "Engine payload ready" : "引擎组件就绪";
+            }
+            else if (line.IndexOf("applying firewall & routing boundary policy", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                nextPct = 20;
+                nextStage = en ? "Firewall & routing boundary" : "应用防火墙与分流边界";
+            }
+            else if (line.IndexOf("applying DNS & leak-shield policy", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                nextPct = 36;
+                nextStage = en ? "DNS & WebRTC leak shield" : "应用 DNS 与防泄漏策略";
+            }
+            else if (line.IndexOf("applying IPv6 & dual-stack precedence policy", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                nextPct = 52;
+                nextStage = en ? "IPv6 & dual-stack precedence" : "应用 IPv6 与双栈策略";
+            }
+            else if (line.IndexOf("synchronizing proxy node", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                nextPct = 66;
+                nextStage = en ? "Syncing proxy node rules" : "同步节点与多核规则";
+            }
+            else if (line.IndexOf("synchronizing active guard state", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                nextPct = 80;
+                nextStage = en ? "Syncing guard state & tasks" : "同步防泄漏状态与自愈任务";
+            }
+            else if (line.IndexOf("enforcing AutoSystemProxy", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                nextPct = 92;
+                nextStage = en ? "Configuring system proxy" : "配置自动系统代理";
+            }
+            else if (line.IndexOf("reading v2rayN database and resolving candidate domains", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                nextPct = 30;
+                nextStage = en ? "Resolving candidate domains (parallel)" : "并发解析候选节点域名";
+            }
+            else if (line.IndexOf("candidate scan complete:", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                nextPct = 70;
+                nextStage = en ? "Syncing candidate firewall rules" : "同步候选节点防火墙规则";
+            }
+            else if (line.IndexOf("AI-Guard-Allow-Candidates-* updated", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                nextPct = 90;
+                nextStage = en ? "Updating physical foreign-block" : "刷新物理口海外阻断豁免";
+            }
+            else if (line.IndexOf("[SUCCESS]", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                nextPct = 100;
+                nextStage = en ? "Finalizing" : "收尾校验中";
+            }
+
+            if (nextPct.HasValue)
+            {
+                int val = Math.Max(_busyProgressPercent ?? 0, nextPct.Value);
+                _busyProgressPercent = val;
+                if (BusyProgressBar != null)
+                {
+                    BusyProgressBar.IsIndeterminate = false;
+                    BusyProgressBar.Value = val;
+                }
+            }
+            if (!string.IsNullOrEmpty(nextStage))
+            {
+                _busyBaseStatus = nextStage;
+                RenderBusyStatusPill();
             }
         }
 
@@ -1123,6 +1256,7 @@ namespace AiNetGuard.Gui
                 }
                 LogTextBox.AppendText(line);
                 LogTextBox.ScrollToEnd();
+                UpdateBusyProgressFromLog(line);
             }));
         }
 

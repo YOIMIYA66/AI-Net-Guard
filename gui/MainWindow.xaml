@@ -324,55 +324,67 @@
         </Border>
 
         <!-- ==================== ROW 4: BOTTOM STICKY ACTION BAR ==================== -->
-        <Border Grid.Row="4" Background="#FFFFFF" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,1,0,0" Padding="18,10">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
+        <Border Grid.Row="4" Background="#FFFFFF" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,1,0,0">
+            <StackPanel>
+                <ProgressBar x:Name="BusyProgressBar"
+                             Height="3"
+                             Minimum="0"
+                             Maximum="100"
+                             Value="0"
+                             IsIndeterminate="False"
+                             Foreground="{StaticResource AccentBrush}"
+                             Background="#E5E7EB"
+                             BorderThickness="0"
+                             Visibility="Collapsed"/>
+                <Grid Margin="18,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
 
-                <!-- 1. Danger Uninstall -->
-                <Button x:Name="UninstallBtn" Grid.Column="0" Style="{StaticResource DangerOutlineButtonStyle}"
-                        ToolTip="完整还原 Windows 原始防火墙、DNS、IPv6 及系统计划任务" Margin="0,0,10,0" Click="UninstallBtn_Click">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Path Data="{StaticResource IconTrash}" Stroke="{StaticResource DangerBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="UninstallBtnText" Text="一键完整卸载" VerticalAlignment="Center"/>
-                    </StackPanel>
-                </Button>
-
-                <!-- 2. Inspection Action Group -->
-                <StackPanel Grid.Column="1" Orientation="Horizontal">
-                    <Button x:Name="LeakCheckBtn" Style="{StaticResource SecondaryButtonStyle}" Click="LeakCheckBtn_Click"
-                            ToolTip="5秒极速检测：底层物理网卡 Socket 强绑定直接出站拦截、活跃 TUN 网卡与海外连通性">
+                    <!-- 1. Danger Uninstall -->
+                    <Button x:Name="UninstallBtn" Grid.Column="0" Style="{StaticResource DangerOutlineButtonStyle}"
+                            ToolTip="完整还原 Windows 原始防火墙、DNS、IPv6 及系统计划任务" Margin="0,0,10,0" Click="UninstallBtn_Click">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Path Data="{StaticResource IconZap}" Stroke="#D97706" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="LeakCheckBtnText" Text="极速体检 (5s)" VerticalAlignment="Center"/>
+                            <Path Data="{StaticResource IconTrash}" Stroke="{StaticResource DangerBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="UninstallBtnText" Text="一键完整卸载" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
-                    <Button x:Name="RegressionBtn" Style="{StaticResource SecondaryButtonStyle}" Margin="8,0,0,0" Click="RegressionBtn_Click"
-                            ToolTip="运行全链路自动化防泄漏回归测试，含 10 秒实机网络抓包">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Path Data="{StaticResource IconSearchCheck}" Stroke="#2563EB" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="RegressionBtnText" Text="全量回归体检" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-                </StackPanel>
 
-                <!-- 3. Status Pill (0 Truncation, Elastic Width) -->
-                <Border x:Name="FooterStatusBorder" Grid.Column="2" Background="{StaticResource SuccessBgBrush}" BorderBrush="{StaticResource SuccessBorderBrush}" BorderThickness="1" CornerRadius="12" Padding="10,3.5" Margin="10,0,14,0" VerticalAlignment="Center" HorizontalAlignment="Right">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse x:Name="FooterStatusDot" Width="6.5" Height="6.5" Fill="{StaticResource SuccessBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="FooterHintText" VerticalAlignment="Center" Foreground="{StaticResource SuccessTextBrush}" FontSize="11.5" FontWeight="Medium" TextTrimming="CharacterEllipsis"
-                                   Text="内核零泄漏防护中"/>
+                    <!-- 2. Inspection Action Group -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button x:Name="LeakCheckBtn" Style="{StaticResource SecondaryButtonStyle}" Click="LeakCheckBtn_Click"
+                                ToolTip="5秒极速检测：底层物理网卡 Socket 强绑定直接出站拦截、活跃 TUN 网卡与海外连通性">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Data="{StaticResource IconZap}" Stroke="#D97706" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="LeakCheckBtnText" Text="极速体检 (5s)" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RegressionBtn" Style="{StaticResource SecondaryButtonStyle}" Margin="8,0,0,0" Click="RegressionBtn_Click"
+                                ToolTip="运行全链路自动化防泄漏回归测试，含 10 秒实机网络抓包">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Data="{StaticResource IconSearchCheck}" Stroke="#2563EB" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="RegressionBtnText" Text="全量回归体检" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
-                </Border>
 
-                <!-- 4. Primary CTA -->
-                <Button x:Name="ApplyBtn" Grid.Column="3" Style="{StaticResource PrimaryButtonStyle}"
-                        Content="一键部署 / 应用当前配置" Click="ApplyBtn_Click"/>
-            </Grid>
+                    <!-- 3. Status Pill (0 Truncation, Elastic Width) -->
+                    <Border x:Name="FooterStatusBorder" Grid.Column="2" Background="{StaticResource SuccessBgBrush}" BorderBrush="{StaticResource SuccessBorderBrush}" BorderThickness="1" CornerRadius="12" Padding="10,3.5" Margin="10,0,14,0" VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="FooterStatusDot" Width="6.5" Height="6.5" Fill="{StaticResource SuccessBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="FooterHintText" VerticalAlignment="Center" Foreground="{StaticResource SuccessTextBrush}" FontSize="11.5" FontWeight="Medium" TextTrimming="CharacterEllipsis"
+                                       Text="内核零泄漏防护中"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 4. Primary CTA -->
+                    <Button x:Name="ApplyBtn" Grid.Column="3" Style="{StaticResource PrimaryButtonStyle}"
+                            Content="一键部署 / 应用当前配置" Click="ApplyBtn_Click"/>
+                </Grid>
+            </StackPanel>
         </Border>
 
         <!-- ==================== APPLE IN-APP NATIVE MODAL DIALOG ==================== -->

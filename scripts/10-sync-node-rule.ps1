@@ -160,11 +160,16 @@ function Get-V2rayNCandidateNodes {
     }
 
     $pySrc = @'
+import concurrent.futures
 import json
+import re
 import sqlite3
 import sys
+import urllib.parse
+import urllib.request
 
 db_path = sys.argv[1]
+include_v6 = (len(sys.argv) > 2 and sys.argv[2] == '1')
 uri = 'file:%s?mode=ro' % db_path.replace('%', '%25').replace('?', '%3f').replace('#', '%23')
 con = sqlite3.connect(uri, uri=True, timeout=5)
 try:
@@ -185,7 +190,12 @@ try:
     )
     rows = cur.execute(sql).fetchall()
     out = []
+    domains = []
+    seen_dom = set()
+    ipv4_re = re.compile(r'^\d{1,3}(\.\d{1,3}){3}$')
     for r in rows:
+        ct = int(r[0]) if r[0] is not None else 0
+        addr = str(r[1]).strip()
         port_parts = []
         if r[3]:
             port_parts.append(str(r[3]).strip())
@@ -205,21 +215,58 @@ try:
             except Exception:
                 pass
         out.append({
-            'ConfigType': int(r[0]) if r[0] is not None else 0,
-            'Address': str(r[1]).strip(),
+            'ConfigType': ct,
+            'Address': addr,
             'Port': int(r[2]),
             'Ports': ','.join([p for p in port_parts if p]),
             'Network': str(r[4]).strip() if r[4] is not None else '',
             'Alpn': str(r[5]).strip() if r[5] is not None else '',
         })
-    print(json.dumps(out, ensure_ascii=True))
+        if ct < 100:
+            clean = addr.strip('[]')
+            low = clean.lower()
+            if clean and low != 'localhost' and not ipv4_re.match(clean) and (':' not in clean):
+                if low not in seen_dom:
+                    seen_dom.add(low)
+                    domains.append(clean)
 finally:
     con.close()
+
+def resolve_doh(domain):
+    qtypes = [('A', 1), ('AAAA', 28)] if include_v6 else [('A', 1)]
+    found = []
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for qt, want_type in qtypes:
+        try:
+            url = 'https://223.5.5.5/resolve?name=' + urllib.parse.quote(domain, safe='') + '&type=' + qt
+            req = urllib.request.Request(url)
+            with opener.open(req, timeout=4) as resp:
+                data = json.loads(resp.read().decode('utf-8', errors='replace'))
+                for ans in data.get('Answer') or []:
+                    if isinstance(ans, dict) and int(ans.get('type', 0)) == want_type:
+                        val = str(ans.get('data', '')).strip()
+                        if val and val not in found:
+                            found.append(val)
+        except Exception:
+            pass
+    return (domain.lower(), found)
+
+resolved_map = {}
+if domains:
+    workers = min(12, max(1, len(domains)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        for dom_key, ips in ex.map(resolve_doh, domains):
+            if ips:
+                resolved_map[dom_key] = ips
+
+print(json.dumps({'Rows': out, 'Resolved': resolved_map}, ensure_ascii=True))
 '@
     $tmpPy = Join-Path ([System.IO.Path]::GetTempPath()) ('ai-guard-cand-' + $PID + '.py')
     [System.IO.File]::WriteAllText($tmpPy, $pySrc, (New-Object System.Text.UTF8Encoding($false)))
     try {
-        $jsonOut = & $pyExe $tmpPy $DbPath
+        Write-Host '[+] reading v2rayN database and resolving candidate domains in parallel...' -ForegroundColor Cyan
+        $v6Arg = if ($IncludeIpv6) { '1' } else { '0' }
+        $jsonOut = & $pyExe $tmpPy $DbPath $v6Arg
         if ($LASTEXITCODE -ne 0) {
             throw ('failed reading guiNDB.db (exit ' + $LASTEXITCODE + ')')
         }
@@ -228,9 +275,16 @@ finally:
         Remove-Item -LiteralPath $tmpPy -Force -ErrorAction SilentlyContinue
     }
 
-    $rows = @($jsonOut | ConvertFrom-Json)
+    $pyData = (($jsonOut -join "`n") | ConvertFrom-Json)
+    $rows = @($pyData.Rows)
     if ($rows.Count -eq 1 -and ($rows[0] -is [System.Array])) {
         $rows = @($rows[0])
+    }
+    $dohCache = @{}
+    if ($pyData -and $pyData.PSObject.Properties['Resolved'] -and $pyData.Resolved) {
+        foreach ($rp in $pyData.Resolved.PSObject.Properties) {
+            $dohCache[$rp.Name.ToLowerInvariant()] = @($rp.Value)
+        }
     }
     $addrSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $addrList = New-Object System.Collections.Generic.List[string]
@@ -297,7 +351,9 @@ finally:
         else {
             try {
                 $gotAny = $false
-                foreach ($rip in @(Resolve-NodeDomainSafe -Domain $a -IncludeIpv6:$IncludeIpv6)) {
+                $domLow = $a.ToLowerInvariant()
+                $rawCandIps = if ($dohCache.ContainsKey($domLow)) { @($dohCache[$domLow]) } else { @(Resolve-NodeDomainSafe -Domain $a -IncludeIpv6:$IncludeIpv6) }
+                foreach ($rip in $rawCandIps) {
                     if ((Test-GuardPublicNodeIpv4 -IpStr $rip) -and $ipSet.Add($rip)) {
                         [void]$resolvedIps.Add($rip)
                         $gotAny = $true
@@ -315,6 +371,7 @@ finally:
             }
         }
     }
+    Write-Host ('[+] candidate scan complete: ' + $rows.Count + ' profile(s), ' + $addrList.Count + ' unique address(es) -> ' + $resolvedIps.Count + ' IPv4' + $(if ($resolvedIpv6.Count -gt 0) { ' + ' + $resolvedIpv6.Count + ' IPv6' } else { '' }) + $(if ($unresolvedDomains -gt 0) { ' (' + $unresolvedDomains + ' unresolved)' } else { '' }) + '; syncing firewall rules...') -ForegroundColor Cyan
 
     $rawTcpArr = New-Object string[] $tcpSet.Count
     $tcpSet.CopyTo($rawTcpArr)
