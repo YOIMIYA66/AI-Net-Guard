@@ -532,6 +532,8 @@ try {
     foreach ($lg in @($rb.LegacyIgnored)) {
         Log ('ignored historical backup field ' + $lg.Field + ' = ' + $lg.Value + ' (' + $GuardBrowserPolicy.LegacyWebRtcName + ' is not a Chromium policy and is never restored)')
     }
+    $rbCp = Remove-GuardChromePrivacyPolicy -Root $Root -BackupObject $dnsBackupWrtc
+    foreach ($c in @($rbCp.Changed)) { Log $c }
 }
 catch {
     $rollbackErrors.Add('restoring WebRTC/DoH browser policy failed: ' + $_.Exception.Message)

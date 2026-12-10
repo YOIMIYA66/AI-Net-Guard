@@ -230,13 +230,110 @@ try {
     Assert-True ([bool]$epSb.Udp) 'sing-box hysteria2 entry marks Udp=$true'
     Assert-Eq (($epSb.UdpPorts | Sort-Object) -join ',') '25000,30000-30100' 'sing-box hysteria2 normalizes port hopping range'
 
-    # ------------------------------------------------------------------ 4. Static invariants across repo
+    # ------------------------------------------------------------------ 4. AutoSystemProxy policy + DbStamp round-trip
+    $polDefaults = [ordered]@{
+        AllowCnDirect = $true; AllowLan = $true; AllowNcsi = $true; QuarantineRogueAllow = $true
+        LockPhysicalDns = $true; DisableSmhnr = $true; DisableLlmnrNetbios = $true; StrictNrptDoh = $false
+        DisablePhysicalIpv6 = $true; PreferIpv4Prefix = $true; ZeroResidentMonitor = $true; AutoNodeSync = $true
+        AutoSystemProxy = $true; AutoHealStaleProxy = $true; DomesticNtp = $true; HardenInstallAcl = $true; BlockWebRtcLeak = $true
+    }
+    $legacyPolPath = Join-Path $tmpRoot 'legacy-policy.json'
+    '{"AllowCnDirect":true,"AllowLan":true,"AllowNcsi":true,"LockPhysicalDns":true,"DisablePhysicalIpv6":true,"BlockWebRtcLeak":true,"ZeroResidentMonitor":true,"HardenInstallAcl":true}' |
+        Set-Content -LiteralPath $legacyPolPath -Encoding ASCII
+    $legacyParsed = ConvertFrom-StrictPolicyJson -FilePath $legacyPolPath -BaseDefaults $polDefaults -RequireCriticalBools
+    Assert-True ([bool]$legacyParsed.AutoSystemProxy) 'legacy policy JSON without AutoSystemProxy defaults to true'
+
+    $offPolPath = Join-Path $tmpRoot 'off-policy.json'
+    '{"AllowCnDirect":true,"AllowLan":true,"AllowNcsi":true,"LockPhysicalDns":true,"DisablePhysicalIpv6":true,"BlockWebRtcLeak":true,"ZeroResidentMonitor":true,"HardenInstallAcl":true,"AutoSystemProxy":false}' |
+        Set-Content -LiteralPath $offPolPath -Encoding ASCII
+    $offParsed = ConvertFrom-StrictPolicyJson -FilePath $offPolPath -BaseDefaults $polDefaults -RequireCriticalBools
+    Assert-True (-not [bool]$offParsed.AutoSystemProxy) 'explicit AutoSystemProxy=false is preserved'
+
+    $badPolPath = Join-Path $tmpRoot 'bad-policy.json'
+    '{"AutoSystemProxy":"yes"}' | Set-Content -LiteralPath $badPolPath -Encoding ASCII
+    $badThrew = $false
+    try { [void](ConvertFrom-StrictPolicyJson -FilePath $badPolPath -BaseDefaults $polDefaults) } catch { $badThrew = $true }
+    Assert-True $badThrew 'non-boolean AutoSystemProxy is rejected by ConvertFrom-StrictPolicyJson'
+
+    $stampSrc = Join-Path $tmpRoot 'mock-guiNDB.db'
+    'dummy-sqlite-bytes' | Set-Content -LiteralPath $stampSrc -Encoding ASCII
+    $st1 = Get-GuardFileStamp -Path $stampSrc
+    Assert-True ($st1 -match '^\d+:\d+$') 'Get-GuardFileStamp returns length:ticks stamp'
+    $candStampPath = Join-Path $tmpRoot 'candidate-nodes.json'
+    Write-GuardCandidateNodes -Path $candStampPath -Ips @('203.0.113.55') -TcpPorts @('443') -UdpPorts @() -DbStamp $st1
+    $candLoaded = Read-GuardCandidateNodes -Path $candStampPath
+    Assert-Eq $candLoaded.DbStamp $st1 'Write/Read-GuardCandidateNodes round-trips DbStamp'
+
+    # ------------------------------------------------------------------ 5. Chrome privacy policy (NetworkPredictionOptions=2, BuiltInDnsClientEnabled=0) in HKCU sandbox
+    $libBp = Join-Path $repoRoot 'scripts\lib-browser-policy.ps1'
+    . $libBp
+    $sbRegRoot = 'HKCU:\Software\AI-Net-Guard-Test-' + $PID + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $sbChrome = Join-Path $sbRegRoot 'Chrome'
+    $sbEdge = Join-Path $sbRegRoot 'Edge'
+    $sbRootDir = Join-Path $tmpRoot 'bp-sandbox'
+    $origChromeKey = $GuardBrowserPolicy.ChromeKey
+    $origEdgeKey = $GuardBrowserPolicy.EdgeKey
+    try {
+        $GuardBrowserPolicy.ChromeKey = $sbChrome
+        $GuardBrowserPolicy.EdgeKey = $sbEdge
+
+        # Seed a user-set BuiltInDnsClientEnabled = 1 before apply
+        New-Item -Path $sbChrome -Force | Out-Null
+        New-ItemProperty -Path $sbChrome -Name 'BuiltInDnsClientEnabled' -Value 1 -PropertyType DWord -Force | Out-Null
+
+        $bpBackupObj = [pscustomobject]@{
+            BrowserPolicy       = @(New-GuardBrowserPolicyBackupEntries -Root $sbRootDir)
+            ChromePrivacyPolicy = @(New-GuardChromePrivacyBackupEntries -Root $sbRootDir)
+        }
+        # Apply both WebRTC and Chrome Privacy; verify zero state clobbering
+        [void](Set-GuardBrowserWebRtcPolicy -Root $sbRootDir)
+        $cpCh1 = @(Set-GuardChromePrivacyPolicy -Root $sbRootDir)
+        Assert-Eq $cpCh1.Count 2 'first Chrome privacy apply writes both DWord policies'
+        $npVal = Get-GuardBrowserPolicyValue -Key $sbChrome -Name 'NetworkPredictionOptions'
+        $bdVal = Get-GuardBrowserPolicyValue -Key $sbChrome -Name 'BuiltInDnsClientEnabled'
+        Assert-Eq ([int]$npVal.Value) 2 'Chrome NetworkPredictionOptions set to 2'
+        Assert-Eq $npVal.Kind 'DWord' 'Chrome NetworkPredictionOptions stored as REG_DWORD'
+        Assert-Eq ([int]$bdVal.Value) 0 'Chrome BuiltInDnsClientEnabled set to 0'
+        Assert-Eq $bdVal.Kind 'DWord' 'Chrome BuiltInDnsClientEnabled stored as REG_DWORD'
+
+        $cpCh2 = @(Set-GuardChromePrivacyPolicy -Root $sbRootDir)
+        Assert-Eq $cpCh2.Count 0 'second Chrome privacy apply is idempotent'
+
+        $stateEntries = @(Get-GuardBrowserPolicyState -Root $sbRootDir)
+        Assert-Eq $stateEntries.Count 4 'browser-policy-state.json retains both WebRTC (2) and Chrome privacy (2) entries'
+
+        # Rollback Chrome privacy only: NetworkPredictionOptions removed (was FieldMissing), BuiltInDnsClientEnabled restored to 1 (was UserSet), WebRTC untouched
+        $rbCp = Remove-GuardChromePrivacyPolicy -Root $sbRootDir -BackupObject $bpBackupObj
+        Assert-True (@($rbCp.Changed).Count -ge 2) 'Chrome privacy rollback reports restore and removal'
+        Assert-True ($null -eq (Get-GuardBrowserPolicyValue -Key $sbChrome -Name 'NetworkPredictionOptions')) 'project-created NetworkPredictionOptions removed on rollback'
+        $bdAfter = Get-GuardBrowserPolicyValue -Key $sbChrome -Name 'BuiltInDnsClientEnabled'
+        Assert-Eq ([int]$bdAfter.Value) 1 'user-set BuiltInDnsClientEnabled restored to 1 on rollback'
+        $wrtcStillThere = Get-GuardBrowserPolicyValue -Key $sbChrome -Name 'WebRtcIPHandling'
+        Assert-Eq ([string]$wrtcStillThere.Value) 'disable_non_proxied_udp' 'WebRTC policy untouched by Chrome privacy rollback'
+        $stateAfter = @(Get-GuardBrowserPolicyState -Root $sbRootDir)
+        Assert-Eq $stateAfter.Count 2 'browser-policy-state.json still keeps 2 WebRTC entries after Chrome privacy rollback'
+    }
+    finally {
+        $GuardBrowserPolicy.ChromeKey = $origChromeKey
+        $GuardBrowserPolicy.EdgeKey = $origEdgeKey
+        Remove-Item -LiteralPath $sbRegRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    # ------------------------------------------------------------------ 6. Static invariants across repo
     $applyText = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\14-apply-policy.ps1'), [System.Text.Encoding]::UTF8)
     Assert-True ($applyText -notmatch '127\.0\.0\.1:10809') '14-apply-policy.ps1 has no hardcoded 127.0.0.1:10809'
     Assert-True ($applyText -match 'Set-GuardSystemProxyState\s+-Enable\s+\$true\s+-V2Root\s+\$V2rayNRoot\s+-OnlyEnableWinInetIfCoreReady') '14-apply-policy.ps1 defaults to auto system proxy when core is ready'
+    Assert-True ($applyText -match '\[switch\]\$SyncCandidateNodes') '14-apply-policy.ps1 exposes -SyncCandidateNodes action'
+    Assert-True ($applyText -match 'if\s*\(\$policy\.AutoSystemProxy\)') '14-apply-policy.ps1 honors persisted AutoSystemProxy policy flag'
+    Assert-True ($applyText -match 'Set-GuardChromePrivacyPolicy') '14-apply-policy.ps1 applies Chrome privacy policies'
+
+    $mode07Text = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\07-mode.ps1'), [System.Text.Encoding]::UTF8)
+    Assert-True ($mode07Text -match 'function\s+Sync-CandidateNodesIfDbDrifted') '07-mode.ps1 defines Sync-CandidateNodesIfDbDrifted'
+    Assert-True ($mode07Text -match 'Set-GuardChromePrivacyPolicy') '07-mode.ps1 self-heals Chrome privacy policies'
 
     $mainCsText = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\MainWindow.xaml.cs'), [System.Text.Encoding]::UTF8)
     Assert-True ($mainCsText -notmatch '127\.0\.0\.1:10809') 'MainWindow.xaml.cs has no hardcoded 127.0.0.1:10809'
+    Assert-True ($mainCsText -match 'SyncCandidatesBtn_Click' -and $mainCsText -match '-SyncCandidateNodes') 'MainWindow.xaml.cs wires SyncCandidatesBtn to -SyncCandidateNodes'
 
     foreach ($sf in @('scripts\02-killswitch.ps1', 'scripts\07-mode.ps1', 'scripts\10-sync-node-rule.ps1', 'scripts\03-verify.ps1', 'scripts\12-regression.ps1')) {
         $st = [System.IO.File]::ReadAllText((Join-Path $repoRoot $sf), [System.Text.Encoding]::UTF8)

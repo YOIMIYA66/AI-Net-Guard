@@ -93,6 +93,7 @@ function Get-GuardPolicy {
         PreferIpv4Prefix     = $true
         ZeroResidentMonitor  = $true
         AutoNodeSync         = (-not [bool]$DisableAutoNodeSync)
+        AutoSystemProxy      = $true
         AutoHealStaleProxy   = (-not [bool]$SkipStaleProxyHeal)
         DomesticNtp          = $true
         HardenInstallAcl     = $true
@@ -1717,6 +1718,10 @@ function Set-BrowserDohPolicy {
                 New-ItemProperty -Path $ePol -Name 'DnsOverHttpsMode' -Value 'off' -PropertyType String -Force | Out-Null
                 $changed = $true
             }
+            if (Get-Command Set-GuardChromePrivacyPolicy -ErrorAction SilentlyContinue) {
+                $cpCh = @(Set-GuardChromePrivacyPolicy -Root $Root)
+                if ($cpCh.Count -gt 0) { $changed = $true }
+            }
         }
         else {
             if (Test-Path -LiteralPath $cPol) {
@@ -1737,6 +1742,44 @@ function Set-BrowserDohPolicy {
     }
     catch { }
     return $changed
+}
+
+function Sync-CandidateNodesIfDbDrifted {
+    if ($DisableAutoNodeSync) { return }
+    if (-not (Get-Command Read-GuardCandidateNodes -ErrorAction SilentlyContinue)) { return }
+    if (-not (Get-Command Get-GuardFileStamp -ErrorAction SilentlyContinue)) { return }
+
+    $candFile = Join-Path $Root 'backup\candidate-nodes.json'
+    $cand = Read-GuardCandidateNodes -Path $candFile
+    if (-not $cand -or -not $cand.Enabled) { return }
+
+    $dbPath = Join-Path $V2rayNRoot 'guiConfigs\guiNDB.db'
+    $curStamp = Get-GuardFileStamp -Path $dbPath
+    if (-not $curStamp) { return }
+    if ($cand.DbStamp -and ($cand.DbStamp -eq $curStamp)) { return }
+
+    $syncScript = if ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot '10-sync-node-rule.ps1'))) {
+        Join-Path $PSScriptRoot '10-sync-node-rule.ps1'
+    }
+    else {
+        Join-Path $Root 'scripts\10-sync-node-rule.ps1'
+    }
+    if (-not (Test-Path -LiteralPath $syncScript)) { return }
+
+    try {
+        $psBin = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        if (-not (Test-Path -LiteralPath $psBin)) { $psBin = 'powershell.exe' }
+        & $psBin -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $syncScript -Root $Root -V2rayNRoot $V2rayNRoot -IncludeAllNodes | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            $script:repairedItems += 'candidates-auto-synced'
+        }
+        else {
+            $script:repairFailed = $true
+        }
+    }
+    catch {
+        $script:repairFailed = $true
+    }
 }
 
 function Get-CnPrefixes {
@@ -2859,6 +2902,9 @@ function Ensure-Guard {
 
     # 3c. hands-free multi-core automatic node sync (<0.3 ms 0-CIM fast path when config.json is unchanged)
     Sync-NodeRuleFast -Analysis $analysis -ForceDomainRefresh:$script:PhysicalNetworkChanged
+
+    # 3c-2. auto-refresh opt-in candidate node whitelist if v2rayN guiNDB.db changed (0 ms when unchanged)
+    Sync-CandidateNodesIfDbDrifted
 
     # 3d. multi-core dynamic TUN interface rule (e.g. singbox_tun / mihomo_tun / xray_tun)
     # Also enforce TUN-only LocalAddress scope AND explicit AI-Guard-Block-PhysicalIP-On-TUN

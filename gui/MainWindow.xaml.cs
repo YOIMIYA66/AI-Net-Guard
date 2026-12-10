@@ -72,6 +72,11 @@ namespace AiNetGuard.Gui
 
             if (V2rayNPathLabel != null) V2rayNPathLabel.Text = LocalizationService.T("V2rayNPathLabel");
             if (BrowseV2rayNBtn != null) BrowseV2rayNBtn.Content = LocalizationService.T("BrowseBtn");
+            if (SyncCandidatesBtn != null)
+            {
+                SyncCandidatesBtn.Content = LocalizationService.T("SyncCandidatesBtn");
+                SyncCandidatesBtn.ToolTip = LocalizationService.T("SyncCandidatesTip");
+            }
 
             if (PresetsSectionTitle != null) PresetsSectionTitle.Text = LocalizationService.T("PresetsTitle");
             if (ResetRecommendedBtn != null) ResetRecommendedBtn.Content = LocalizationService.T("ResetRecommendedBtn");
@@ -1079,6 +1084,7 @@ namespace AiNetGuard.Gui
             RefreshBtn.IsEnabled = !busy;
             RescueBtn.IsEnabled = !busy;
             SyncNodeNowBtn.IsEnabled = !busy;
+            if (SyncCandidatesBtn != null) SyncCandidatesBtn.IsEnabled = !busy;
             ClearSysProxyBtn.IsEnabled = !busy;
             BrowseV2rayNBtn.IsEnabled = !busy;
             V2rayNPathBox.IsEnabled = !busy;
@@ -1244,6 +1250,44 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
             }
         }
 
+        private async void SyncCandidatesBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isBusy) return;
+            if (!EnsureAdminOrPromptElevate()) return;
+
+            ExpandConsole();
+            string busyMsg = LocalizationService.IsEnglish
+                ? "Scanning v2rayN profiles and refreshing candidate node whitelist..."
+                : "正在扫描 v2rayN 全部节点并刷新候选白名单...";
+            SetBusy(true, busyMsg);
+            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 刷新候选节点白名单 ==========");
+
+            try
+            {
+                string v2Root = (V2rayNPathBox.Text ?? "").Trim();
+                await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, null));
+                string applyScript = GetScriptPath("14-apply-policy.ps1");
+                var args = new List<string> { "-Root", DefaultInstallRoot, "-SyncCandidateNodes" };
+                if (!string.IsNullOrWhiteSpace(v2Root))
+                {
+                    args.Add("-V2rayNRoot");
+                    args.Add(v2Root);
+                }
+
+                int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
+                RefreshDashboard(reloadPolicy: false);
+                AppendLog($"========== 候选节点白名单刷新完成 (exit={code}) ==========");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[异常] " + ex.Message);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
         private async void ClearSysProxyBtn_Click(object sender, RoutedEventArgs e)
         {
             if (_isBusy) return;
@@ -1275,7 +1319,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     args.Add(v2Root);
                 }
                 await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
-                RefreshDashboard(reloadPolicy: false);
+                RefreshDashboard(reloadPolicy: true);
 
                 bool v2rayRunning = Process.GetProcessesByName("v2rayN").Length > 0;
                 if (v2rayRunning)
@@ -1710,10 +1754,10 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 Directory.CreateDirectory(outDir);
                 var report = new List<string>();
 
-                // 1. Assert all 16 feature toggles rendered
-                if (_toggleBoxes.Count != 16)
-                    throw new InvalidOperationException($"Expected 16 toggle switches, got {_toggleBoxes.Count}");
-                report.Add($"[PASS] 16 feature toggle controls instantiated across 4 categories");
+                // 1. Assert all 17 feature toggles rendered
+                if (_toggleBoxes.Count != 17)
+                    throw new InvalidOperationException($"Expected 17 toggle switches, got {_toggleBoxes.Count}");
+                report.Add($"[PASS] 17 feature toggle controls instantiated across 4 categories");
 
                 // 2. Assert embedded payload presence
                 bool hasPayload = PayloadAndRunnerService.HasEmbeddedPayload();
