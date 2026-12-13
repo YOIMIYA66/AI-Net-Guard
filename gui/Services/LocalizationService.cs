@@ -84,8 +84,8 @@ namespace AiNetGuard.Gui.Services
 
         private static readonly Dictionary<string, string> StringsZh = new Dictionary<string, string>
         {
-            ["AppTitle"] = "AI-Net-Guard v5.10.2 — Windows 内核级防泄漏与智能分流配置中心",
-            ["HeaderVersionBadge"] = "v5.10.2 原生桌面版",
+            ["AppTitle"] = "AI-Net-Guard v5.10.3 — Windows 内核级防泄漏与智能分流配置中心",
+            ["HeaderVersionBadge"] = "v5.10.3 原生桌面版",
             ["HeaderSubtitle"] = "Windows 内核级 WFP 失败关闭防泄漏 · 国内直连白名单 · 无常驻事件自愈配置中心",
             ["RescueBtn"] = "应急脱困",
             ["RescueBtnToolTip"] = "仅撤销 AI-Net-Guard 出站阻断与规则，保留原防火墙入站策略与原始备份，并分项校验结果",
@@ -101,6 +101,8 @@ namespace AiNetGuard.Gui.Services
             ["StatusBaselineCorrupted"] = "基线损坏 (请检查备份)",
             ["StatusRunning"] = "内核静态防护运行中",
             ["StatusNotDeployed"] = "尚未部署 (系统原始状态)",
+            ["StatusInterruptedOp"] = "存在未完成操作 (请检查恢复)",
+            ["StatusPendingAdaptersTip"] = "待恢复已断开网卡: {0} 个 (重新接入后可运行 07-mode.ps1 -ReplayPendingAdapters)",
 
             // Cards
             ["CardFirewallTitle"] = "内核防火墙与防漂移",
@@ -202,8 +204,8 @@ namespace AiNetGuard.Gui.Services
 
         private static readonly Dictionary<string, string> StringsEn = new Dictionary<string, string>
         {
-            ["AppTitle"] = "AI-Net-Guard v5.10.2 — Windows Kernel Leak Shield & Smart Split-Tunneling",
-            ["HeaderVersionBadge"] = "v5.10.2 Native Desktop",
+            ["AppTitle"] = "AI-Net-Guard v5.10.3 — Windows Kernel Leak Shield & Smart Split-Tunneling",
+            ["HeaderVersionBadge"] = "v5.10.3 Native Desktop",
             ["HeaderSubtitle"] = "Windows Kernel WFP Fail-Closed Leak Shield · Domestic Direct Whitelist · Zero-Resident Config Center",
             ["RescueBtn"] = "Rescue",
             ["RescueBtnToolTip"] = "Release only AI-Net-Guard blocks while preserving inbound policy and original backups, with verified results",
@@ -219,6 +221,8 @@ namespace AiNetGuard.Gui.Services
             ["StatusBaselineCorrupted"] = "Baseline Corrupted (Inspect Backups)",
             ["StatusRunning"] = "Kernel Static Guard Active",
             ["StatusNotDeployed"] = "Not Deployed (Original System State)",
+            ["StatusInterruptedOp"] = "Interrupted Operation Detected",
+            ["StatusPendingAdaptersTip"] = "Pending disconnected adapters: {0} (reconnect and run 07-mode.ps1 -ReplayPendingAdapters)",
 
             // Cards
             ["CardFirewallTitle"] = "Kernel Firewall & Anti-Drift",

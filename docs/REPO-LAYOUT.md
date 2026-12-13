@@ -102,3 +102,4 @@ git tag v5.8.x ─> .github/workflows/release-exe.yml ─> GitHub Release（自�
 `dist/release-notes-v*.md` 是同样内容的工作副本，发版前需核对两者哈希一致；**以 `docs/releases/` 为权威来源**。
 | [`docs/releases/v5.10.1.md`](releases/v5.10.1.md) | v5.10.1 发布说明（策略事务与严格 DoH 回读校验、修复失败传播、GitHub Actions SHA 锁定与 PowerShell 7 CI 门禁） |
 | [`docs/releases/v5.10.2.md`](releases/v5.10.2.md) | v5.10.2 发布说明（三级应急恢复、基线四态完整性、当前用户系统代理快照与回读、网卡 GUID 恢复、安全提交顺序、完整便携包与 R01–R12 门禁） |
+| [`docs/releases/v5.10.3.md`](releases/v5.10.3.md) | v5.10.3 发布说明（代理写前快照持久化与失败关闭、网卡 DNS 归属账本、GUI/CLI 校验统一、增量崩溃日志与 USB 待恢复重放、R01–R16/R18–R21 行为门禁） |

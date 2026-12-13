@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.2 - three-tier offline emergency network rescue tool.
+    AI-Net-Guard v5.10.3 - three-tier offline emergency network rescue tool.
 
 .DESCRIPTION
     Replaces destructive one-shot reset with three explicit recovery tiers:
@@ -76,7 +76,7 @@ foreach ($cand in @((Join-Path $PSScriptRoot 'lib-guard-common.ps1'), (Join-Path
 }
 if ($libCommon) { . $libCommon }
 
-Write-RescueLog ('=== AI-Net-Guard v5.10.2 Emergency Rescue (Mode=' + $Mode + ', Root=' + $Root + ') ===') 'Cyan'
+Write-RescueLog ('=== AI-Net-Guard v5.10.3 Emergency Rescue (Mode=' + $Mode + ', Root=' + $Root + ') ===') 'Cyan'
 
 # ------------------------------------------------------------------ Mode 2: Full Uninstall
 if ($Mode -eq 'Uninstall') {
@@ -301,28 +301,38 @@ if ($Mode -eq 'Quick') {
                 }
             }
             else {
-                # No valid DNS baseline: ONLY touch adapters locked to AI-Net-Guard resolvers (preserve custom static DNS)
-                $guardDns = @('223.5.5.5', '223.6.6.6', '1.1.1.1')
-                $resetCnt = 0
-                $keptCnt = 0
-                foreach ($a in @($curAdapters | Where-Object { $_.Status -ne 'Not Present' -and $_.InterfaceDescription -notmatch '(?i)Wintun|sing-tun|Mihomo|Loopback' })) {
+                # No valid DNS baseline: restore ONLY adapters whose ownership is proven by adapter-ownership.json
+                $curDnsMap = @{}
+                foreach ($a in $curAdapters) {
+                    if (-not $a.InterfaceGuid) { continue }
                     try {
-                        $curDns = @((Get-DnsClientServerAddress -InterfaceAlias $a.Name -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses | Where-Object { $_ })
-                        $allGuard = ($curDns.Count -gt 0) -and (@($curDns | Where-Object { $guardDns -notcontains $_ }).Count -eq 0)
-                        if ($allGuard) {
-                            Set-DnsClientServerAddress -InterfaceAlias $a.Name -ResetServerAddresses -ErrorAction Stop
-                            $resetCnt++
+                        $curDnsMap[[string]$a.InterfaceGuid] = @((Get-DnsClientServerAddress -InterfaceAlias $a.Name -AddressFamily IPv4 -ErrorAction Stop).ServerAddresses)
+                    }
+                    catch { }
+                }
+                $ownPlan = Resolve-GuardOwnershipFallbackPlan -BackupDir $BackupDir -CurrentAdapters $curAdapters -CurrentDnsMap $curDnsMap
+                foreach ($item in $ownPlan.ToRestore) {
+                    try {
+                        if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
+                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction Stop
                         }
                         else {
-                            $keptCnt++
+                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ResetServerAddresses -ErrorAction Stop
+                        }
+                        if ($item.HasIpv6State) {
+                            if ($item.Ipv6Binding) { Enable-NetAdapterBinding -Name $item.CurrentAlias -ComponentID 'ms_tcpip6' -ErrorAction Stop }
+                            else { Disable-NetAdapterBinding -Name $item.CurrentAlias -ComponentID 'ms_tcpip6' -ErrorAction Stop }
                         }
                     }
-                    catch { $errs += ($a.Name + ': ' + $_.Exception.Message) }
+                    catch { $errs += ($item.CurrentAlias + ': ' + $_.Exception.Message) }
+                }
+                foreach ($item in (@($ownPlan.UserModified) + @($ownPlan.NeedsConfirmation))) {
+                    Write-RescueLog ('PENDING_ACTION: adapter "' + $item.CurrentAlias + '" DNS left untouched (' + $item.Classification + '): ' + $item.Reason) 'Yellow'
                 }
                 if ($errs.Count -gt 0) { throw ($errs -join '; ') }
                 return [pscustomobject]@{
                     Status = 'OK'
-                    Detail = ('baseline unavailable (' + $bState.Status + '); reset ' + $resetCnt + ' guard-locked adapter(s) to DHCP, preserved ' + $keptCnt + ' non-project adapter(s)')
+                    Detail = ('baseline unavailable (' + $bState.Status + '); ' + $ownPlan.Summary + '; restored=' + $ownPlan.RestoredCount + ', pending_manual_confirmation=' + ($ownPlan.UserModifiedCount + $ownPlan.NeedsConfirmationCount))
                 }
             }
         }

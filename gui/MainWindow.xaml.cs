@@ -437,6 +437,16 @@ namespace AiNetGuard.Gui
                 GuardStatusBadge.ToolTip = _snapshot.BaselineSummary;
                 return;
             }
+            if (_snapshot.HasInterruptedOperation)
+            {
+                GuardStatusBadge.Background = (Brush)FindResource("WarnBgBrush");
+                GuardStatusBadge.BorderBrush = (Brush)FindResource("WarnBorderBrush");
+                GuardStatusDot.Fill = new SolidColorBrush(Color.FromRgb(245, 158, 11));
+                GuardStatusText.Foreground = (Brush)FindResource("WarnTextBrush");
+                GuardStatusText.Text = LocalizationService.T("StatusInterruptedOp");
+                GuardStatusBadge.ToolTip = _snapshot.InterruptedOperationSummary;
+                return;
+            }
             GuardStatusBadge.ToolTip = null;
             if (_snapshot.IsDeployed)
             {
@@ -474,6 +484,10 @@ namespace AiNetGuard.Gui
                 GuardStatusDot.Fill = new SolidColorBrush(Color.FromRgb(142, 142, 147));
                 GuardStatusText.Foreground = (Brush)FindResource("TextSecondaryBrush");
                 GuardStatusText.Text = LocalizationService.T("StatusNotDeployed");
+            }
+            if (_snapshot.PendingAdapterRestoreCount > 0)
+            {
+                GuardStatusBadge.ToolTip = string.Format(LocalizationService.T("StatusPendingAdaptersTip"), _snapshot.PendingAdapterRestoreCount);
             }
         }
 
@@ -1693,7 +1707,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
 
             ExpandConsole();
             SetBusy(true, LocalizationService.IsEnglish ? "Preparing engine payload & applying guard policy..." : "正在校验引擎组件并应用所选防护策略...", BusyOperationKind.ApplyPolicy);
-            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] " + (LocalizationService.IsEnglish ? "Applying AI-Net-Guard v5.10.2 Guard Policy..." : "开始应用 AI-Net-Guard v5.10.2 防护配置...") + " ==========");
+            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] " + (LocalizationService.IsEnglish ? "Applying AI-Net-Guard v5.10.3 Guard Policy..." : "开始应用 AI-Net-Guard v5.10.3 防护配置...") + " ==========");
 
             try
             {

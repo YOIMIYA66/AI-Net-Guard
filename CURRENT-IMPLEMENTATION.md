@@ -1045,3 +1045,23 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
 6. **唯一策略数据源、完整便携包与文档口径校准（P2，`scripts/policy-schema.json`、`gui/build.ps1`、`tests/test-payload-parity.ps1`、`tests/test-recovery-reliability.ps1`、`README.md`、`README_EN.md`）**：
    - 统一 17 项策略（默认开启 16 项：15 项防护/自愈 + 1 项 `AutoSystemProxy` 偏好）、`verify-leak-test.ps1` 退出码 `0–3` 文档与 GUI 弹窗、`09-rollback.ps1` `PENDING_ACTION` 外部待办披露；修复 `dist\AI-Net-Guard-portable.zip` 仅含脚本载荷的问题，现完整打包 `AI-Net-Guard.exe`、`.sha256`、`Emergency-Rescue.bat` 与全部 `scripts/`。
    - 新增行为级与一致性回归套件 `tests/test-recovery-reliability.ps1`（完整覆盖 R01–R12），纳入 `gui/build.ps1` 与 CI PowerShell 7 门禁。
+
+---
+
+### 16.32 v5.10.3：写前代理快照、网卡归属账本、统一校验语义与崩溃可感知操作日志（2026-12-13）
+
+针对 `v5.10.2` 发布复审指出的 5 项剩余工程边界进行定向加固：
+
+1. **代理原始快照写前持久化与 Fail-Closed（P0，`scripts/lib-guard-recovery.ps1`）**：
+   - `Invoke-GuardSystemProxyChange` 在首次写入 WinINET 注册表之前，先将原始字段快照与 `WriteState = 'InProgress'` / `OperationId` 原子落盘至 `backup\system-proxy-state.json` 并回读验证；落盘或回读失败立即 Fail-Closed 返回 `Failed`（`exit 1`），不修改任何注册表项。
+   - 写后状态保存失败不再静默降级为警告，改为返回 `Partial`（`exit 7`）；新增 `Get-GuardInterruptedProxyState` 并在 `Restore-GuardSystemProxyState` 中对 `InProgress`/`Failed` 记录执行全计划字段还原并置为 `Restored`。
+2. **网卡 DNS/IPv6 归属账本（P0，`scripts/lib-guard-recovery.ps1`、`01`/`09`/`14`/`19`、`Emergency-Rescue.bat`）**：
+   - 新增 `backup\adapter-ownership.json`（`Save/Read-GuardAdapterOwnershipLedger`、`Resolve-GuardOwnershipFallbackPlan`），按 `InterfaceGuid` 持久化首次原始 DNS/IPv6 与项目最后写入值；后续重跑只更新 `LastWritten*`，不覆写 `Original*`。
+   - `19-emergency-rescue.ps1`（Quick）、`09-rollback.ps1`（无基线兜底）与离线 `Emergency-Rescue.bat` 移除凭公共 DNS IP 列表猜测重置 DHCP 的逻辑，仅恢复账本中可证归属且未被用户后续改动的网卡；未归属或用户手改网卡保持原状并输出 `PENDING_ACTION`。
+3. **GUI 与 CLI 校验语义彻底统一（P1，`scripts/lib-guard-recovery.ps1`、`08-commit.ps1`、`14-apply-policy.ps1`）**：
+   - 移除 `14-apply-policy.ps1` 重复的 `Invoke-QuickConnectivityCheck` 及其误用 `Write-Ok` 输出基础联网结果的路径；`08-commit.ps1` 与 `14-apply-policy.ps1` 统一消费 `Invoke-GuardDeploymentVerify`（`CanCommit` / `FailureReasons` / `Summary`）与 `Write-GuardDeploymentVerifyReport`。
+4. **崩溃可感知增量操作日志与 USB 待恢复重放（P1，`scripts/lib-guard-recovery.ps1`、`14-apply-policy.ps1`、`07-mode.ps1`、`gui/Services/SystemProbeService.cs`、`gui/MainWindow.xaml.cs`）**：
+   - `Start/Add/Complete-GuardOperationJournal` 为每次操作分配唯一 `OperationId`，`pre-apply-last.json` 区分 `DesiredPolicy` 与 `ActualSystemSnapshot`，`last-apply-steps.json` 以 `OverallStatus = 'InProgress'` 逐步原子落盘；检测到上次未完成操作时自动留档 `last-apply-steps.interrupted.json` 并在 `07-mode.ps1 -Status` 与 GUI 顶部状态徽章显式提示。
+   - 新增 `Invoke-GuardPendingAdapterReplay` 与 `07-mode.ps1 -ReplayPendingAdapters`，支持离线 USB 网卡重连后按 GUID 补执行恢复并收缩/删除 `pending-adapter-restore.json`。
+5. **R12 退出码语义门禁升级与 R13–R16 / R18–R21 行为测试（P1，`tests/test-recovery-reliability.ps1`）**：
+   - 强化 R12d 对双语 README `verify-leak-test.ps1` 退出码 `0/1/2/3` 完整语义及 `Emergency-Rescue.bat` 归属账本的断言；新增 R13–R16、R18–R21 隔离沙箱行为测试，并在 `docs/releases/v5.10.3.md` 如实披露未在非提权沙箱执行的整机场景（R17/R22/R23/R24）。

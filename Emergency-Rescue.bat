@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
-title AI-Net-Guard v5.10.2 应急网络恢复工具 (Emergency Rescue)
+title AI-Net-Guard v5.10.3 应急网络恢复工具 (Emergency Rescue)
 
 :: Parse CLI arguments: [--mode quick|uninstall|reset] [--non-interactive] [--root <dir>] [--confirm-system-reset]
 set "RESCUE_MODE="
@@ -48,7 +48,7 @@ if %errorlevel% neq 0 (
     )
     echo [INFO] 正在请求管理员权限以执行应急网络恢复...
     set "SELF_BAT=%~f0"
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$a=@(); if($env:RESCUE_MODE){$a+=@('--mode',$env:RESCUE_MODE)}; if($env:GUARD_ROOT){$a+=@('--root',$env:GUARD_ROOT)}; if($env:CONFIRM_RESET -eq '1'){$a+='--confirm-system-reset'}; if($a.Count -gt 0){Start-Process -FilePath $env:SELF_BAT -ArgumentList $a -Verb RunAs}else{Start-Process -FilePath $env:SELF_BAT -Verb RunAs}"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$q=[string][char]34; $a=@(); if($env:RESCUE_MODE){$a+=@('--mode',$env:RESCUE_MODE)}; if($env:GUARD_ROOT){$a+=@('--root',($q+$env:GUARD_ROOT.Replace($q,'')+$q))}; if($env:CONFIRM_RESET -eq '1'){$a+='--confirm-system-reset'}; if($a.Count -gt 0){Start-Process -FilePath $env:SELF_BAT -ArgumentList $a -Verb RunAs}else{Start-Process -FilePath $env:SELF_BAT -Verb RunAs}"
     exit /b %errorlevel%
 )
 
@@ -58,7 +58,7 @@ if "%RESCUE_MODE%"=="" (
         set "RESCUE_MODE=quick"
     ) else (
         echo ===============================================================================
-        echo              AI-Net-Guard v5.10.2 分级应急网络恢复工具
+        echo              AI-Net-Guard v5.10.3 分级应急网络恢复工具
         echo ===============================================================================
         echo.
         echo 请选择恢复模式（所有模式均保留用户原有防火墙入站默认策略，绝不强制开放入站）：
@@ -199,7 +199,8 @@ echo [4/6] 恢复受影响的物理网卡 DNS 与系统代理...
 if /i "%PS_MODE%"=="SystemReset" (
     powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; Get-NetAdapter -ErrorAction SilentlyContinue|Where-Object{$_.Status -ne 'Not Present' -and $_.InterfaceDescription -notmatch '(?i)Wintun|sing-tun|Mihomo|Loopback'}|ForEach-Object{Set-DnsClientServerAddress -InterfaceAlias $_.Name -ResetServerAddresses -ErrorAction Stop; Enable-NetAdapterBinding -Name $_.Name -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue}"
 ) else (
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $g=@('223.5.5.5','223.6.6.6','1.1.1.1'); Get-NetAdapter -ErrorAction SilentlyContinue|Where-Object{$_.Status -ne 'Not Present' -and $_.InterfaceDescription -notmatch '(?i)Wintun|sing-tun|Mihomo|Loopback'}|ForEach-Object{$d=@((Get-DnsClientServerAddress -InterfaceAlias $_.Name -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses|Where-Object{$_}); if($d.Count -gt 0 -and (@($d|Where-Object{$g -notcontains $_}).Count -eq 0)){Set-DnsClientServerAddress -InterfaceAlias $_.Name -ResetServerAddresses -ErrorAction Stop}}"
+    set "GUARD_BACKUP_DIR=%GUARD_ROOT%\backup"
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $bp=Join-Path $env:GUARD_BACKUP_DIR 'adapter-ownership.json'; $ledger=@{}; if(Test-Path -LiteralPath $bp){try{$raw=[System.IO.File]::ReadAllText($bp,[System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF); $o=$raw|ConvertFrom-Json -ErrorAction Stop; if($o -and $o.Adapters){foreach($a in @($o.Adapters)){if($a -and $a.InterfaceGuid){$c=([string]$a.InterfaceGuid).Trim().Trim('{','}').ToUpperInvariant(); if($c -match '^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$'){$ledger[('{'+$c+'}')]=$a}}}}}catch{}}; Get-NetAdapter -ErrorAction SilentlyContinue|Where-Object{$_.Status -ne 'Not Present' -and $_.InterfaceDescription -notmatch '(?i)Wintun|sing-tun|Mihomo|Loopback'}|ForEach-Object{$an=$_.Name; $c=([string]$_.InterfaceGuid).Trim().Trim('{','}').ToUpperInvariant(); $ag=if($c -match '^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$'){'{'+$c+'}'}else{''}; $adns=@((Get-DnsClientServerAddress -InterfaceAlias $an -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses|Where-Object{$_ -and ([string]$_).Trim()}); $curSet=(($adns|ForEach-Object{([string]$_).Trim().ToLowerInvariant()}|Select-Object -Unique|Sort-Object) -join ','); $e=$null; if($ag -and $ledger.ContainsKey($ag)){$e=$ledger[$ag]}; $lastSet=''; $wasStaticBool=$false; if($e){$ld=@(); if($e.PSObject.Properties['LastWrittenDns'] -and $null -ne $e.LastWrittenDns){$ld=@($e.LastWrittenDns)}; $lastSet=(($ld|Where-Object{$null -ne $_ -and ([string]$_).Trim()}|ForEach-Object{([string]$_).Trim().ToLowerInvariant()}|Select-Object -Unique|Sort-Object) -join ','); $wasStaticBool=[bool]($e.PSObject.Properties['OriginalWasStatic'] -and ($e.OriginalWasStatic -is [bool]))}; if($e -and $wasStaticBool -and ($curSet -eq $lastSet)){if([bool]$e.OriginalWasStatic -and (@($e.OriginalIpv4Servers|Where-Object{$_}).Count -gt 0)){Set-DnsClientServerAddress -InterfaceAlias $an -ServerAddresses @($e.OriginalIpv4Servers|Where-Object{$_}) -ErrorAction Stop}else{Set-DnsClientServerAddress -InterfaceAlias $an -ResetServerAddresses -ErrorAction Stop}; if($e.PSObject.Properties['OriginalIpv6Binding'] -and $null -ne $e.OriginalIpv6Binding){if([bool]$e.OriginalIpv6Binding){Enable-NetAdapterBinding -Name $an -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue}else{Disable-NetAdapterBinding -Name $an -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue}}}else{Write-Output ('[PENDING_ACTION] '+$an+': ownership could not be verified (not recorded or current DNS was user-modified); current DNS preserved. Confirm manually or use --mode reset.')}}"
 )
 if !errorlevel! equ 0 (
     echo   [OK] 物理网卡 DNS 处理完成

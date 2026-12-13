@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.2 - zero-resident static guard, persistent GUI/CLI policy engine, multi-core auto node sync, drift quarantine, SMHNR hardening, and event-task manager.
+    AI-Net-Guard v5.10.3 - zero-resident static guard, persistent GUI/CLI policy engine, multi-core auto node sync, drift quarantine, SMHNR hardening, and event-task manager.
 
 .DESCRIPTION
     The guard itself is 100% STATIC in Windows kernel WFP (BFE / tcpip.sys):
@@ -41,6 +41,7 @@ param(
     [switch]$Upgrade,
     [switch]$InstallTasks,
     [switch]$RemoveTasks,
+    [switch]$ReplayPendingAdapters,
     [switch]$OnNetworkEvent,
     [switch]$UseResidentWatchdog,
     [switch]$DisableAutoNodeSync,
@@ -1887,7 +1888,7 @@ function Register-ZeroResidentEventTask([string]$ModeScriptPath, [string]$ExtraF
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>AI-Net-Guard v5.10.2 zero-resident network &amp; sleep-resume event handler (wakes on TUN/NIC connect/disconnect, boot, and standby resume; 0 MB idle RAM).</Description>
+    <Description>AI-Net-Guard v5.10.3 zero-resident network &amp; sleep-resume event handler (wakes on TUN/NIC connect/disconnect, boot, and standby resume; 0 MB idle RAM).</Description>
   </RegistrationInfo>
   <Triggers>
     <BootTrigger>
@@ -2125,12 +2126,31 @@ function Show-Status {
     else { 'stopped' }
 
     Write-Host ''
-    Write-Host '=== AI-Net-Guard v5.10.2 Status (read-only) ===' -ForegroundColor Cyan
+    Write-Host '=== AI-Net-Guard v5.10.3 Status (read-only) ===' -ForegroundColor Cyan
     Write-Host ('TUN : ' + $tunLabel + '   core : ' + $coreLabel)
     if (Get-Command Get-GuardBaselineState -ErrorAction SilentlyContinue) {
         $bSt = Get-GuardBaselineState -BackupDir (Join-Path $Root 'backup')
         $bCol = switch ($bSt.Status) { 'Intact' { 'Green' } 'NotInstalled' { 'DarkGray' } 'InstallInterrupted' { 'Yellow' } default { 'Red' } }
         Write-Host ('  baseline state    : ' + $bSt.Status + ' (' + $bSt.Summary + ')') -ForegroundColor $bCol
+    }
+    if (Get-Command Get-GuardInterruptedOperationState -ErrorAction SilentlyContinue) {
+        $intOp = Get-GuardInterruptedOperationState -BackupDir (Join-Path $Root 'backup')
+        if ($intOp.HasInterrupted) {
+            Write-Host ('  interrupted op    : ' + $intOp.Summary) -ForegroundColor Yellow
+        }
+    }
+    $pendingAdapterFile = Join-Path $Root 'backup\pending-adapter-restore.json'
+    if (Test-Path -LiteralPath $pendingAdapterFile) {
+        try {
+            $pendObj = Get-Content -LiteralPath $pendingAdapterFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            $pendCount = 0
+            if ($pendObj.PSObject.Properties['PendingCount'] -and $null -ne $pendObj.PendingCount) { $pendCount = [int]$pendObj.PendingCount }
+            if ($pendCount -le 0) { $pendCount = @($pendObj.Adapters).Count }
+            if ($pendCount -gt 0) {
+                Write-Host ('  pending adapters  : ' + $pendCount + ' disconnected adapter(s) awaiting restore (run 07-mode.ps1 -ReplayPendingAdapters)') -ForegroundColor Yellow
+            }
+        }
+        catch { }
     }
     if (-not $script:ReadOnlyStatusMode -and (Get-Command Get-GuardRollbackTimerState -ErrorAction SilentlyContinue)) {
         $rbTm = Get-GuardRollbackTimerState
@@ -2381,7 +2401,7 @@ function Show-Status {
 }
 
 function Invoke-UpgradeV54 {
-    Say '[+] upgrading live installation in-place to AI-Net-Guard v5.10.2 (zero-resident + multi-core + SMHNR-off + sleep-resume)...'
+    Say '[+] upgrading live installation in-place to AI-Net-Guard v5.10.3 (zero-resident + multi-core + SMHNR-off + sleep-resume)...'
 
     # 1. Backfill new rollback fields into existing DNS baseline JSON without altering original values
     $bf = Join-Path $Root 'backup\baseline.json'
@@ -2544,6 +2564,26 @@ try {
             }
             $handledEarly = $true
         }
+    }
+    elseif ($ReplayPendingAdapters) {
+        if (-not (Get-Command Invoke-GuardPendingAdapterReplay -ErrorAction SilentlyContinue)) {
+            Write-Host '[!] Invoke-GuardPendingAdapterReplay is unavailable (lib-guard-recovery.ps1 missing or outdated)' -ForegroundColor Red
+            $scriptExitCode = 1
+        }
+        else {
+            $rep = Invoke-GuardPendingAdapterReplay -BackupDir (Join-Path $Root 'backup') -CurrentAdapters @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue)
+            foreach ($rAlias in @($rep.Restored)) {
+                Write-Host ('[+] replayed pending adapter restore: ' + $rAlias) -ForegroundColor Green
+            }
+            if ($rep.RemainingCount -gt 0) {
+                Write-Host ('[!] ' + $rep.RemainingCount + ' adapter(s) still disconnected; pending-adapter-restore.json kept') -ForegroundColor Yellow
+            }
+            foreach ($rErr in @($rep.Errors)) {
+                Write-Host ('[!] ' + $rErr) -ForegroundColor Red
+            }
+            $scriptExitCode = if ($rep.FailedCount -gt 0) { 1 } else { 0 }
+        }
+        $handledEarly = $true
     }
 
     if (-not $handledEarly) {
@@ -3292,6 +3332,31 @@ function Ensure-Guard {
                 ForEach-Object { $_.IPAddressToString })
             if (($v4Dns -join ',') -ne $DnsServer) {
                 try {
+                    if (Get-Command Save-GuardAdapterOwnershipLedger -ErrorAction SilentlyContinue) {
+                        $niGuidDns = if (Get-Command ConvertTo-GuardNormalizedGuid -ErrorAction SilentlyContinue) { ConvertTo-GuardNormalizedGuid -Guid ([string]$ni.Id) } else { [string]$ni.Id }
+                        if ($niGuidDns) {
+                            $origStatic = $false
+                            try {
+                                $ifRegPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\' + $niGuidDns
+                                if (Test-Path -LiteralPath $ifRegPath) {
+                                    $nsVal = (Get-ItemProperty -LiteralPath $ifRegPath -Name 'NameServer' -ErrorAction SilentlyContinue).NameServer
+                                    $origStatic = (-not [string]::IsNullOrWhiteSpace([string]$nsVal))
+                                }
+                            } catch { }
+                            try {
+                                [void](Save-GuardAdapterOwnershipLedger -BackupDir (Join-Path $Root 'backup') -OperationId ('watchdog-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) -Entries @(
+                                    @{
+                                        InterfaceGuid       = $niGuidDns
+                                        OriginalName        = [string]$ni.Name
+                                        Description         = [string]$ni.Description
+                                        OriginalWasStatic   = [bool]$origStatic
+                                        OriginalIpv4Servers = $(if ($origStatic) { [string[]]@($v4Dns) } else { [string[]]@() })
+                                        LastWrittenDns      = [string[]]@($DnsServer)
+                                    }
+                                ))
+                            } catch { }
+                        }
+                    }
                     Set-DnsClientServerAddress -InterfaceAlias $ni.Name -ServerAddresses $DnsServer -ErrorAction Stop
                     $dnsChanged = $true
                     $script:repairedItems += ('DNS:' + $ni.Name)

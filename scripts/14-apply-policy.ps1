@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.2 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
+    AI-Net-Guard v5.10.3 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
 
 .DESCRIPTION
     Reads <Root>\backup\guard-policy.json (or -PolicyPath) and enforces all 17
@@ -248,16 +248,33 @@ $policyDefaults = Get-GuardPolicyDefaults -Root $Root
 
 $applyExitCode = 0
 $applyErrors = New-Object System.Collections.Generic.List[string]
-$applyStepJournal = New-Object System.Collections.Generic.List[object]
+$applyOpJournal = $null
 function Add-ApplyStepRecord([string]$Step, [string]$Before, [string]$Target, [string]$Readback, [string]$Status, [string]$Detail = '') {
-    $applyStepJournal.Add([pscustomobject]@{
-        Step     = $Step
-        Before   = $Before
-        Target   = $Target
-        Readback = $Readback
-        Status   = $Status
-        Detail   = $Detail
-    })
+    if ($null -eq $script:applyOpJournal) { return }
+    try {
+        $script:applyOpJournal = Add-GuardOperationStep -Journal $script:applyOpJournal -Step $Step -Before $Before -Target $Target -Readback $Readback -Status $Status -Detail $Detail
+    }
+    catch {
+        Write-Warn ('operation journal step "' + $Step + '" was not flushed: ' + $_.Exception.Message)
+    }
+}
+function Update-ApplyAdapterOwnership([object[]]$Adapters, [string[]]$DnsServers = @(), $Ipv6State = $null) {
+    if (-not $Adapters -or @($Adapters).Count -eq 0) { return }
+    $entries = @()
+    foreach ($pa in @($Adapters)) {
+        if (-not $pa.InterfaceGuid) { continue }
+        $entry = @{ InterfaceGuid = [string]$pa.InterfaceGuid; LastWrittenByGuard = $true }
+        if (@($DnsServers).Count -gt 0) { $entry.LastWrittenDns = [string[]]@($DnsServers) }
+        if ($null -ne $Ipv6State) { $entry.LastWrittenIpv6 = [bool]$Ipv6State }
+        $entries += $entry
+    }
+    try {
+        $opId = if ($script:applyOpJournal) { [string]$script:applyOpJournal.OperationId } else { '' }
+        [void](Save-GuardAdapterOwnershipLedger -BackupDir $BackupDir -Entries $entries -OperationId $opId)
+    }
+    catch {
+        Write-Warn ('adapter ownership ledger was not updated: ' + $_.Exception.Message)
+    }
 }
 $pendingRollbackCancel = $false
 $lastGoodPolicyPath = Join-Path $BackupDir 'guard-policy.last-good.json'
@@ -435,52 +452,37 @@ function Get-PhysicalEgressCidrsPolicy([string[]]$PhysicalAlias, [string[]]$TunA
     return $out.ToArray()
 }
 
-function Invoke-QuickConnectivityCheck([bool]$AllowCn) {
-    $badProf = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled -or $_.DefaultOutboundAction -ne 'Block' })
-    if ($badProf.Count -gt 0) {
-        throw ('firewall profiles not set to Block: ' + (($badProf | ForEach-Object { $_.Name }) -join ','))
+function Get-ApplySystemSnapshot {
+    $adapters = @()
+    foreach ($pa in @(Get-PhysicalAdaptersAll)) {
+        $dns = @()
+        try { $dns = @((Get-DnsClientServerAddress -InterfaceAlias $pa.Name -AddressFamily IPv4 -ErrorAction Stop).ServerAddresses) } catch { }
+        $adapters += [pscustomobject]@{ Name = $pa.Name; InterfaceGuid = [string]$pa.InterfaceGuid; Status = [string]$pa.Status; Dns = [string[]]$dns }
     }
-    foreach ($rn in @('AI-Guard-Allow-TUN', 'AI-Guard-Allow-Node-TCP')) {
-        $r = Get-NetFirewallRule -DisplayName $rn -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $r -or $r.Enabled -ne 'True') { throw ('core rule missing or disabled: ' + $rn) }
-    }
-
-    $activeTun = Get-NetAdapter -ErrorAction SilentlyContinue |
-        Where-Object { $_.Status -eq 'Up' -and (($knownTuns -contains $_.Name) -or $_.InterfaceDescription -match '(?i)Wintun|sing-tun|Mihomo') } |
-        Select-Object -First 1
-
-    if ([int][Net.ServicePointManager]::SecurityProtocol -ne 0) {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    }
-
-    if ($activeTun) {
-        $probeUrl = if ($AllowCn) { 'https://www.baidu.com' } else { 'https://api.ipify.org' }
-        $req = [System.Net.HttpWebRequest]::Create($probeUrl)
-        $req.Proxy = $null
-        $req.Timeout = 10000
-        $req.ReadWriteTimeout = 10000
-        $req.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
-        $resp = $req.GetResponse()
-        $resp.Close()
-        return ('TUN=' + $activeTun.Name + ', probe ' + $probeUrl + ' OK')
-    }
-    elseif ($AllowCn) {
-        $req = [System.Net.HttpWebRequest]::Create('https://www.baidu.com')
-        $req.Proxy = $null
-        $req.Timeout = 10000
-        $req.ReadWriteTimeout = 10000
-        $req.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
-        $resp = $req.GetResponse()
-        $resp.Close()
-        return 'TUN=off, domestic direct probe https://www.baidu.com OK'
-    }
-    else {
-        return 'TUN=off, strict global lock invariants OK'
+    return [pscustomobject]@{
+        CapturedAt       = (Get-Date).ToString('o')
+        FirewallProfiles = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Select-Object Name, Enabled, DefaultOutboundAction)
+        PhysicalAdapters = $adapters
     }
 }
 
 # ------------------------------------------------------------------ Determine Baseline Integrity & Deployment Mode
+try {
+    $interruptedOp = Get-GuardInterruptedOperationState -BackupDir $BackupDir
+    if ($interruptedOp.HasInterrupted) {
+        Write-Warn ('INTERRUPTED OPERATION DETECTED: ' + $interruptedOp.Summary)
+        Write-Warn 'A previous apply or proxy change did not finish; its journal is kept as backup\last-apply-steps.interrupted.json.'
+        Write-Warn 'Run 09-rollback.ps1 (or reapply the policy) to bring the system back to a consistent state.'
+    }
+}
+catch { }
 if ($applyExitCode -eq 0) {
+try {
+    $script:applyOpJournal = Start-GuardOperationJournal -BackupDir $BackupDir -OperationType 'apply-policy' -DesiredPolicy $policy -ActualSystemSnapshot (Get-ApplySystemSnapshot)
+}
+catch {
+    Write-Warn ('operation journal could not be started; steps will not be flushed to last-apply-steps.json: ' + $_.Exception.Message)
+}
 $baselineState = Get-GuardBaselineState -BackupDir $BackupDir
 if ($baselineState.Status -eq 'Corrupted') {
     Write-Host ''
@@ -503,15 +505,11 @@ $isFreshInstall = ($baselineState.Status -in @('NotInstalled', 'InstallInterrupt
 $modeLabel = if ($baselineState.Status -eq 'NotInstalled') { 'Initial Deployment' } elseif ($baselineState.Status -eq 'InstallInterrupted') { 'Resume Interrupted Deployment' } else { 'Incremental Update' }
 
 Write-Host ''
-Write-Host ('=== AI-Net-Guard v5.10.2 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
+Write-Host ('=== AI-Net-Guard v5.10.3 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
 Write-Note ('Root=' + $Root + '  V2rayNRoot=' + $V2rayNRoot + '  Preset=' + $policy.Preset + '  Baseline=' + $baselineState.Status)
 Add-ApplyStepRecord 'BaselineCheck' $baselineState.Status $modeLabel $baselineState.Status 'OK' $baselineState.Summary
 
 if (-not $isFreshInstall) {
-    try {
-        $prevPolObj = if (Test-Path -LiteralPath $canonicalPolicyPath) { ([System.IO.File]::ReadAllText($canonicalPolicyPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json } else { $null }
-        [void](Save-GuardPreApplySnapshot -BackupDir $BackupDir -Policy $prevPolObj -Note 'pre-incremental-apply')
-    } catch { }
     Write-CanonicalPolicyAtomic
 }
 
@@ -637,35 +635,23 @@ if ($isFreshInstall) {
         # Step 3: Separated verification (defer cancelling AI-Guard-Test-Rollback until all finalization steps pass)
         Write-Step 'step 3/4: verifying policy readback, basic connectivity, and proxy egress (rollback timer stays armed until finalization succeeds)'
         try {
-            $probeResult = Invoke-QuickConnectivityCheck -AllowCn ([bool]$policy.AllowCnDirect)
             $depVer = Invoke-GuardDeploymentVerify -V2rayNRoot $V2rayNRoot -TunName $TunName -AllowCnDirect ([bool]$policy.AllowCnDirect) -RequireHardenedDns ([bool]($policy.LockPhysicalDns -or $policy.StrictNrptDoh)) -ExpectedEgressIps $ExpectedEgressIps
-            if ($depVer.PolicyReadback.Status -eq 'Pass') { Write-Ok ('policy readback    : ' + $depVer.PolicyReadback.Status) }
-            else {
-                Write-Warn ('policy readback    : ' + $depVer.PolicyReadback.Status)
-                foreach ($pfItem in @($depVer.PolicyReadback.Fails)) { Write-Warn ('  - ' + $pfItem) }
+            Write-GuardDeploymentVerifyReport -VerifyResult $depVer
+            if (-not $depVer.CanCommit) {
+                throw ('deployment verification failed: ' + ($depVer.FailureReasons -join '; '))
             }
-            Write-Ok ('basic connectivity : ' + $depVer.BasicConnectivity.Status + ' (' + $probeResult + ')')
-            if ($depVer.ProxyEgress.Status -eq 'Pass') { Write-Ok ('proxy egress       : ' + $depVer.ProxyEgress.Status + ' (' + $depVer.ProxyEgress.Detail + ')') }
-            elseif ($depVer.ProxyEgress.Status -eq 'Fail') { Write-Warn ('proxy egress       : ' + $depVer.ProxyEgress.Status + ' (' + $depVer.ProxyEgress.Detail + ')') }
-            else { Write-Note ('proxy egress       : ' + $depVer.ProxyEgress.Status + ' (' + $depVer.ProxyEgress.Detail + ')') }
-            if ($depVer.PolicyReadback.Status -ne 'Pass') {
-                throw ('policy readback failed: ' + (@($depVer.PolicyReadback.Fails) -join '; '))
-            }
-            if ($depVer.ProxyEgress.Status -eq 'Fail') {
-                throw ('proxy egress mismatch: ' + $depVer.ProxyEgress.Detail)
-            }
-            Add-ApplyStepRecord 'ConnectivityVerify' 'Pending' 'Pass' ('policy=' + $depVer.PolicyReadback.Status + ';basic=' + $depVer.BasicConnectivity.Status + ';egress=' + $depVer.ProxyEgress.Status) 'OK' $probeResult
+            Add-ApplyStepRecord 'ConnectivityVerify' 'Pending' 'Pass' $depVer.Summary 'OK'
             $pendingRollbackCancel = $true
         }
         catch {
             if ($ForceCommit) {
-                Write-Warn ('connectivity probe failed (' + $_.Exception.Message + '), but -ForceCommit specified')
+                Write-Warn ('deployment verification failed (' + $_.Exception.Message + '), but -ForceCommit specified')
                 Add-ApplyStepRecord 'ConnectivityVerify' 'Pending' 'Pass' 'Forced' 'Warning' $_.Exception.Message
                 $pendingRollbackCancel = $true
             }
             else {
                 $timerStNow = Get-GuardRollbackTimerState
-                Write-Warn ('connectivity probe failed: ' + $_.Exception.Message)
+                Write-Warn ('deployment verification failed: ' + $_.Exception.Message)
                 if ($timerStNow.Verified -and $timerStNow.Armed) {
                     Write-Warn ('Keeping AI-Guard-Test-Rollback safety timer armed (' + $timerStNow.Detail + ')! Fix TUN/network or click Rollback.')
                 }
@@ -932,9 +918,11 @@ else {
             Write-Note 'removed AI-Guard NRPT rules'
         }
         if ($policy.LockPhysicalDns) {
-            foreach ($pa in (Get-PhysicalAdaptersAll)) {
+            $dnsLockedAdapters = @(Get-PhysicalAdaptersAll)
+            foreach ($pa in $dnsLockedAdapters) {
                 try { Set-DnsClientServerAddress -InterfaceAlias $pa.Name -ServerAddresses $targetDns -ErrorAction SilentlyContinue } catch { }
             }
+            Update-ApplyAdapterOwnership -Adapters $dnsLockedAdapters -DnsServers @($targetDns)
             Write-Ok ('LockPhysicalDns = ON (physical adapters locked to ' + $targetDns + ')')
         }
         else {
@@ -954,10 +942,27 @@ else {
                 Write-Ok ('LockPhysicalDns = OFF (restored original DNS by GUID: restored=' + $dnsRestorePlan.RestoredCount + ', disconnected=' + $dnsRestorePlan.DisconnectedCount + ')')
             }
             else {
-                foreach ($pa in (Get-PhysicalAdaptersAll)) {
-                    try { Set-DnsClientServerAddress -InterfaceAlias $pa.Name -ResetServerAddresses -ErrorAction SilentlyContinue } catch { }
+                $physOff = @(Get-PhysicalAdaptersAll)
+                $curDnsMapOff = @{}
+                foreach ($pa in $physOff) {
+                    if (-not $pa.InterfaceGuid) { continue }
+                    try { $curDnsMapOff[[string]$pa.InterfaceGuid] = @((Get-DnsClientServerAddress -InterfaceAlias $pa.Name -AddressFamily IPv4 -ErrorAction Stop).ServerAddresses) } catch { }
                 }
-                Write-Ok 'LockPhysicalDns = OFF (restored adapter DNS)'
+                $ownOffPlan = Resolve-GuardOwnershipFallbackPlan -BackupDir $BackupDir -CurrentAdapters $physOff -CurrentDnsMap $curDnsMapOff
+                foreach ($item in $ownOffPlan.ToRestore) {
+                    try {
+                        if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
+                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction SilentlyContinue
+                        }
+                        else {
+                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ResetServerAddresses -ErrorAction SilentlyContinue
+                        }
+                    } catch { }
+                }
+                foreach ($item in (@($ownOffPlan.UserModified) + @($ownOffPlan.NeedsConfirmation))) {
+                    Write-Warn ('LockPhysicalDns = OFF: preserved DNS on "' + $item.CurrentAlias + '" (' + $item.Classification + '): ' + $item.Reason)
+                }
+                Write-Ok ('LockPhysicalDns = OFF (no DNS baseline; ' + $ownOffPlan.Summary + ')')
             }
         }
     }
@@ -1233,6 +1238,7 @@ else {
             Get-NetFirewallRule -Name 'AI-Guard-Allow-DHCPv6', 'AI-Guard-Allow-NDP' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
         }
         Write-Ok 'DisablePhysicalIpv6 = ON (ms_tcpip6 unbound on physical adapters)'
+        Update-ApplyAdapterOwnership -Adapters $physAdaptersCached -Ipv6State $false
     }
     else {
         $hpFile = Join-Path $BackupDir 'hotplug-ipv6.json'
@@ -1363,7 +1369,8 @@ else {
 # ------------------------------------------------------------------ Common Finalization (Mode Pass, ACL before Tasks, Tasks, Deferred Commit)
 if ($applyExitCode -eq 0) {
     if ($policy.StrictNrptDoh) {
-        foreach ($pa in @(Get-PhysicalAdaptersAll | Where-Object { $_.Status -eq 'Up' })) {
+        $strictDnsAdapters = @(Get-PhysicalAdaptersAll | Where-Object { $_.Status -eq 'Up' })
+        foreach ($pa in $strictDnsAdapters) {
             Set-DnsClientServerAddress -InterfaceAlias $pa.Name -ServerAddresses '1.1.1.1' -ErrorAction Stop
             $dnsState = @(Get-DnsClientServerAddress -InterfaceIndex $pa.ifIndex -AddressFamily IPv4 -ErrorAction Stop |
                 ForEach-Object { @($_.ServerAddresses) })
@@ -1371,6 +1378,7 @@ if ($applyExitCode -eq 0) {
                 throw ('Strict NRPT DoH physical DNS readback mismatch on ' + $pa.Name + ': ' + ($dnsState -join ','))
             }
         }
+        Update-ApplyAdapterOwnership -Adapters $strictDnsAdapters -DnsServers @('1.1.1.1')
     }
     Write-Step 'synchronizing proxy node & multi-core companion firewall rules'
     $syncNodeScript = Get-PolicyScriptPath '10-sync-node-rule.ps1'
@@ -1549,7 +1557,7 @@ if ($applyExitCode -eq 0) {
     Write-Host ''
     if ($applyErrors.Count -gt 0) {
         $applyExitCode = 5
-        Write-Host ('[FAILED] AI-Net-Guard v5.10.2 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
+        Write-Host ('[FAILED] AI-Net-Guard v5.10.3 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
         foreach ($ae in $applyErrors) { Write-Host ('  - ' + $ae) -ForegroundColor Red }
     }
     else {
@@ -1557,12 +1565,16 @@ if ($applyExitCode -eq 0) {
         try {
             & $txCommitPolicy
             Add-ApplyStepRecord 'PolicyCommit' 'Staged' 'Committed' 'Committed' 'OK'
-            Write-Host '[SUCCESS] AI-Net-Guard v5.10.2 configuration applied successfully.' -ForegroundColor Green
+            Write-Host '[SUCCESS] AI-Net-Guard v5.10.3 configuration applied successfully.' -ForegroundColor Green
+            $stalePendingPath = Join-Path $BackupDir 'pending-adapter-restore.json'
+            if (Test-Path -LiteralPath $stalePendingPath) {
+                Remove-Item -LiteralPath $stalePendingPath -Force -ErrorAction SilentlyContinue
+            }
         }
         catch {
             $applyExitCode = 5
             Add-ApplyStepRecord 'PolicyCommit' 'Staged' 'Committed' 'Failed' 'Failed' $_.Exception.Message
-            Write-Host ('[FAILED] AI-Net-Guard v5.10.2 failed while committing last-good policy: ' + $_.Exception.Message) -ForegroundColor Red
+            Write-Host ('[FAILED] AI-Net-Guard v5.10.3 failed while committing last-good policy: ' + $_.Exception.Message) -ForegroundColor Red
         }
     }
 }
@@ -1570,12 +1582,19 @@ if ($applyExitCode -eq 0) {
 }
 try {
     $jStatus = if ($applyExitCode -eq 0 -or $applyExitCode -eq -1) { 'Succeeded' } else { 'Failed' }
-    [void](Write-GuardApplyStepJournal -BackupDir $BackupDir -Steps $applyStepJournal.ToArray() -OverallStatus $jStatus -ExitCode $(if ($applyExitCode -eq -1) { 0 } else { $applyExitCode }))
-} catch { }
+    if ($script:applyOpJournal) {
+        [void](Complete-GuardOperationJournal -Journal $script:applyOpJournal -OverallStatus $jStatus -ExitCode $(if ($applyExitCode -eq -1) { 0 } else { $applyExitCode }) -ActualAfterSnapshot (Get-ApplySystemSnapshot))
+    }
+} catch { Write-Warn ('operation journal could not be completed: ' + $_.Exception.Message) }
 $txState.ExitCode = $applyExitCode
 }
 if ($txResult -and $txResult.ErrorMessage) {
     Write-Host ('[FAILED] Unhandled exception during AI-Net-Guard policy application: ' + $txResult.ErrorMessage) -ForegroundColor Red
+}
+if ($script:applyOpJournal -and $script:applyOpJournal.OverallStatus -eq 'InProgress') {
+    try {
+        [void](Complete-GuardOperationJournal -Journal $script:applyOpJournal -OverallStatus 'Failed' -ExitCode 5)
+    } catch { Write-Warn ('operation journal could not be completed: ' + $_.Exception.Message) }
 }
 if ($txResult) {
     $applyExitCode = $txResult.ExitCode

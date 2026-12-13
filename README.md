@@ -214,11 +214,12 @@ cd C:\AI-Net-Guard
 ```powershell
 # 普通用户 / IDE 终端只读检查（免 UAC）
 cd C:\AI-Net-Guard
-.\scripts\07-mode.ps1 -Status                # 查看防御状态、基线完整性、活跃 TUN、DNS 护盾与 ACL
+.\scripts\07-mode.ps1 -Status                # 查看防御状态、基线完整性、中断操作提示、待恢复网卡与 ACL
 .\scripts\10-sync-node-rule.ps1 -WhatIfOnly  # 预检 v2rayN 当前配置中的节点 IP 与端口
 
 # 管理员终端运维命令
 .\scripts\07-mode.ps1                        # 立即执行一次健康检查与自愈同步（按需修复并退出）
+.\scripts\07-mode.ps1 -ReplayPendingAdapters # USB 网卡重新接入后按 GUID 补执行待恢复 DNS/IPv6 清单
 .\scripts\verify-leak-test.ps1               # 端到端防泄漏与连通性验证（退出码: 0 通过 / 1 硬失败 / 2 未确认 / 3 防泄漏通过但连通性异常）
 .\scripts\12-regression.ps1                  # 全量自动化回归测试套件（含 10s 实机 pktmon DNS 抓包）
 .\scripts\13-harden-acl.ps1 -SyncWorkspace   # 从仓库同步最新 scripts\、policy-schema.json 与 Emergency-Rescue.bat 至生产目录并重新加固 ACL
@@ -235,7 +236,7 @@ cd C:\AI-Net-Guard
 | :--- | :---: | :--- |
 | `scripts/` | 是 | 唯一发行脚本源与 [`policy-schema.json`](scripts/policy-schema.json)，`gui/build.ps1` 自动打包全部文件 |
 | `gui/` | 是 | 原生 C# WPF 配置中心（`.NET Framework 4.8`）与构建门禁 |
-| `tests/` | 是 | 构建期与 CI 双引擎回归门禁（含 [`test-recovery-reliability.ps1`](tests/test-recovery-reliability.ps1) R01–R12），**不打入 `payload.zip`** |
+| `tests/` | 是 | 构建期与 CI 双引擎回归门禁（含 [`test-recovery-reliability.ps1`](tests/test-recovery-reliability.ps1) R01–R16、R18–R21），**不打入 `payload.zip`** |
 | `docs/` | 是 | 技术复盘、[`REPO-LAYOUT.md`](docs/REPO-LAYOUT.md) 与 [`docs/releases/`](docs/releases) 发布说明 |
 | `dist/` `backup/` `logs/` `scratch/` | 否 | 构建产物、运行时备份、活体日志与本地调试脚本 |
 
@@ -266,7 +267,7 @@ cd C:\AI-Net-Guard
 | [`scripts/17-autorepair-task.ps1`](scripts/17-autorepair-task.ps1) | 自愈计划任务管理器（`-Status` / `-Install` / `-Install -SelfTest` / `-Remove`） |
 | [`scripts/18-route-stun-guard.ps1`](scripts/18-route-stun-guard.ps1) | 路由层 STUN/TURN 封锁（`3478,3479,5349,5350,19302-19309 -> block`），带 `guiNDB.db` 备份、SHA-256 与 WAL 安全拒写 |
 | [`scripts/19-emergency-rescue.ps1`](scripts/19-emergency-rescue.ps1) | 三级应急恢复执行引擎（`Quick` / `Uninstall` / `SystemReset`），保留入站策略与原始备份，分项验证本地恢复与外网连通性 |
-| [`scripts/lib-guard-recovery.ps1`](scripts/lib-guard-recovery.ps1) | 统一恢复内核库：基线四态完整性、网卡 GUID 恢复规划、当前用户系统代理快照/回读/恢复、安全提交顺序与救援引擎 |
+| [`scripts/lib-guard-recovery.ps1`](scripts/lib-guard-recovery.ps1) | 统一恢复内核库：基线四态完整性、网卡 GUID 恢复与归属账本、写前代理快照与回读、增量操作日志、统一部署校验、安全提交与救援引擎 |
 | [`scripts/lib-stun-guard.ps1`](scripts/lib-stun-guard.ps1) | 12 端口 STUN/TURN 唯一定义与前置规则遮蔽分析库（7 个脚本共用，缺库硬停） |
 | [`scripts/policy-schema.json`](scripts/policy-schema.json) | 17 项策略与退出码契约的唯一数据源 |
 | [`scripts/verify-leak-test.ps1`](scripts/verify-leak-test.ps1) | 端到端防泄漏与连通性验证（退出码 `0` 通过 / `1` 硬失败 / `2` 不可判定 / `3` 防泄漏通过但连通性异常） |
