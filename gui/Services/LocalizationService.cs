@@ -84,11 +84,11 @@ namespace AiNetGuard.Gui.Services
 
         private static readonly Dictionary<string, string> StringsZh = new Dictionary<string, string>
         {
-            ["AppTitle"] = "AI-Net-Guard v5.10.1 — Windows 内核级防泄漏与智能分流配置中心",
-            ["HeaderVersionBadge"] = "v5.10.1 原生桌面版",
-            ["HeaderSubtitle"] = "Windows 内核级 WFP 失败关闭防泄漏 · 国内直连白名单 · 零内存事件自愈配置中心",
+            ["AppTitle"] = "AI-Net-Guard v5.10.2 — Windows 内核级防泄漏与智能分流配置中心",
+            ["HeaderVersionBadge"] = "v5.10.2 原生桌面版",
+            ["HeaderSubtitle"] = "Windows 内核级 WFP 失败关闭防泄漏 · 国内直连白名单 · 无常驻事件自愈配置中心",
             ["RescueBtn"] = "应急脱困",
-            ["RescueBtnToolTip"] = "若遇网络异常或急需上网，一键秒级重置 Windows 原生网络并解除所有内核拦截",
+            ["RescueBtnToolTip"] = "仅撤销 AI-Net-Guard 出站阻断与规则，保留原防火墙入站策略与原始备份，并分项校验结果",
             ["OpenDirBtn"] = "打开安装目录",
             ["RefreshBtn"] = "刷新状态",
             ["LangSwitchBtn"] = "English",
@@ -97,7 +97,8 @@ namespace AiNetGuard.Gui.Services
             // Status Badges
             ["StatusReading"] = "正在读取系统状态...",
             ["StatusStrictActive"] = "严格全局铁桶锁已激活 (零直连)",
-            ["StatusTestingPeriod"] = "防护运行中 (测试保护期)",
+            ["StatusTestingPeriod"] = "防护运行中 (自动回滚已武装)",
+            ["StatusBaselineCorrupted"] = "基线损坏 (请检查备份)",
             ["StatusRunning"] = "内核静态防护运行中",
             ["StatusNotDeployed"] = "尚未部署 (系统原始状态)",
 
@@ -158,14 +159,14 @@ namespace AiNetGuard.Gui.Services
             ["Preset2Badge"] = "零直连",
             ["Preset3Title"] = "开发者 / 兼容模式",
             ["Preset3Badge"] = "保留 IPv6",
-            ["PresetDescRecommended"] = "推荐日常防泄漏模式：开启全部 14 项推荐防护。国内满速直连、海外 100% 强制走 TUN 防泄漏、切节点自动放行、后台 0 MB 内存事件自愈。",
+            ["PresetDescRecommended"] = "推荐日常防泄漏模式：开启 16 项推荐配置（15 项防护与自愈 + 1 项默认自动系统代理偏好，严格全局 NRPT DoH 关闭）。国内直连、海外走 TUN、切节点自动放行、无常驻后台进程。",
             ["PresetDescStrict"] = "严格全局铁桶锁模式：关闭大陆直连白名单与 NCSI 探测。只要 TUN 隧道断开或代理节点故障，全网（含国内网站）100% 物理熔断阻断，绝无任何裸连泄漏窗口。",
             ["PresetDescCompatible"] = "开发者兼容模式：在推荐防护基础上保留物理网卡 IPv6，适合局域网 IPv6 直连开发测试等特殊场景（注意：若运营商原生 IPv6 未接管可能存在泄漏）。",
             ["PresetDescCustom"] = "自定义方案：当前配置与标准预设不同（包含手动微调项）。点击右侧「恢复默认推荐设置」可一键重置。",
 
             // Foundation Banner
             ["FoundationTitle"] = "内核静态防护底座（部署期间恒定生效）：",
-            ["FoundationText"] = "Windows 防火墙三配置默认出站拦截 (DefaultOutbound=Block) + TUN 隧道网卡放行 + 授权代理节点 / 阿里 DoH / DHCP 基础放行。代理进程退出也是 0 毫秒内核拦截，绝无裸连泄漏窗口。如需彻底关闭防护底座，请点击左下角「一键完整卸载」。",
+            ["FoundationText"] = "Windows 防火墙三配置默认出站拦截 (DefaultOutbound=Block) + TUN 隧道网卡放行 + 授权代理节点 / 阿里 DoH / DHCP 基础放行。静态内核规则持续生效，无需等待用户态进程响应。如需彻底关闭防护底座，请点击左下角「一键完整卸载」。",
 
             // Console
             ["ToggleConsoleExpand"] = "▶ 实时执行输出控制台（部署 / 体检 / 卸载时自动展开）",
@@ -192,7 +193,7 @@ namespace AiNetGuard.Gui.Services
             ["UninstallConfirmTitle"] = "高风险操作 — 确认完整卸载",
             ["UninstallConfirmMsg"] = "此操作将执行完整的安全回滚：\n\n1. 恢复 Windows 防火墙默认出站允许 (DefaultOutbound=Allow)\n2. 删除所有 AI-Guard-* 放行及阻断规则\n3. 恢复物理网卡原始 DNS 与 IPv6 绑定\n4. 删除计划任务与目录 ACL 锁定\n\n确定要彻底卸载并恢复系统出厂状态吗？",
             ["RescueConfirmTitle"] = "应急脱困确认",
-            ["RescueConfirmMsg"] = "应急脱困将立即强制解除 Windows 防火墙所有拦截策略并恢复 DHCP DNS 自动获取，用于在网络异常阻断时秒级恢复联网。\n\n是否立即执行脱困？",
+            ["RescueConfirmMsg"] = "「快速恢复联网」仅撤销 AI-Net-Guard 造成的出站阻断、AI-Guard 规则与 NRPT，并按原始基线恢复 DNS/IPv6 与当前用户系统代理。\n\n• 保留用户原有防火墙默认入站策略（绝不强制开放入站）\n• 保留 C:\\AI-Net-Guard\\backup 原始备份与恢复元数据\n• 不执行 Winsock 重置；结束后分项校验本地恢复与外部连通性\n\n是否立即执行快速恢复联网？",
             ["StrictNrptConfirmTitle"] = "高级功能确认 — 严格全局 NRPT DoH",
             ["StrictNrptConfirmMsg"] = "开启「严格系统级全局 DoH (NRPT 1.1.1.1)」后：\n\n• 全系统 DNS 将强制仅走 1.1.1.1 加密通道且禁止回退；\n• 若代理未开启 TUN 虚拟网卡，国内国外域名都将完全无法解析；\n• 仅推荐海外常驻或 24 小时常开 TUN 的深度用户使用。\n\n确定要开启吗？",
             ["V2rayNNoticeTitle"] = "提示：v2rayN 正在运行",
@@ -201,11 +202,11 @@ namespace AiNetGuard.Gui.Services
 
         private static readonly Dictionary<string, string> StringsEn = new Dictionary<string, string>
         {
-            ["AppTitle"] = "AI-Net-Guard v5.10.1 — Windows Kernel Leak Shield & Smart Split-Tunneling",
-            ["HeaderVersionBadge"] = "v5.10.1 Native Desktop",
-            ["HeaderSubtitle"] = "Windows Kernel WFP Fail-Closed Leak Shield · Domestic Direct Whitelist · Zero-RAM Event-Triggered Center",
+            ["AppTitle"] = "AI-Net-Guard v5.10.2 — Windows Kernel Leak Shield & Smart Split-Tunneling",
+            ["HeaderVersionBadge"] = "v5.10.2 Native Desktop",
+            ["HeaderSubtitle"] = "Windows Kernel WFP Fail-Closed Leak Shield · Domestic Direct Whitelist · Zero-Resident Config Center",
             ["RescueBtn"] = "Rescue",
-            ["RescueBtnToolTip"] = "Instantly reset Windows native networking and release all kernel intercepts in an emergency",
+            ["RescueBtnToolTip"] = "Release only AI-Net-Guard blocks while preserving inbound policy and original backups, with verified results",
             ["OpenDirBtn"] = "Open Folder",
             ["RefreshBtn"] = "Refresh",
             ["LangSwitchBtn"] = "中文",
@@ -214,7 +215,8 @@ namespace AiNetGuard.Gui.Services
             // Status Badges
             ["StatusReading"] = "Reading system status...",
             ["StatusStrictActive"] = "Strict Global Lock Active (Zero Direct)",
-            ["StatusTestingPeriod"] = "Guard Running (Testing Period)",
+            ["StatusTestingPeriod"] = "Guard Running (Auto-Rollback Armed)",
+            ["StatusBaselineCorrupted"] = "Baseline Corrupted (Inspect Backups)",
             ["StatusRunning"] = "Kernel Static Guard Active",
             ["StatusNotDeployed"] = "Not Deployed (Original System State)",
 
@@ -275,14 +277,14 @@ namespace AiNetGuard.Gui.Services
             ["Preset2Badge"] = "Zero Direct",
             ["Preset3Title"] = "Developer / Compatible",
             ["Preset3Badge"] = "Keep IPv6",
-            ["PresetDescRecommended"] = "Recommended Daily Guard Mode: Enables all 14 recommended hardening features. Domestic traffic connects directly at full speed, overseas traffic is strictly forced through TUN, node switching is auto-synced, and 0 MB RAM footprint with event self-healing.",
+            ["PresetDescRecommended"] = "Recommended Daily Guard Mode: Enables 16 recommended switches (15 protection/self-heal switches + Auto System Proxy; Strict NRPT DoH OFF). Domestic direct, overseas via TUN, auto node sync, and no resident background process.",
             ["PresetDescStrict"] = "Strict Global Lock Mode: Disables CN direct whitelist and NCSI probe. If TUN disconnects or proxy node fails, all traffic (including domestic sites) is 100% physically blocked with zero leak window.",
             ["PresetDescCompatible"] = "Developer Compatible Mode: Keeps physical NIC IPv6 enabled on top of recommended features. Suitable for local IPv6 dev/test environments (Note: may leak if ISP IPv6 is unrouted).",
             ["PresetDescCustom"] = "Custom Configuration: Current options differ from standard presets (contains manual tweaks). Click 'Restore Recommended Defaults' to reset.",
 
             // Foundation Banner
             ["FoundationTitle"] = "Kernel Static Guard Baseline (Permanently active during deployment):",
-            ["FoundationText"] = "Windows Firewall DefaultOutbound=Block across all 3 profiles + TUN adapter allow + Authorized proxy node / AliDNS DoH / DHCP allow rules. Even if proxy process crashes, kernel intercepts in 0 ms with zero leak window. To completely remove the baseline, click 'Full Uninstall' at bottom-left.",
+            ["FoundationText"] = "Windows Firewall DefaultOutbound=Block across all 3 profiles + TUN adapter allow + Authorized proxy node / AliDNS DoH / DHCP allow rules. Static kernel rules stay active without waiting for a user-mode daemon. To completely remove the baseline, click 'Full Uninstall' at bottom-left.",
 
             // Console
             ["ToggleConsoleExpand"] = "▶ Live Execution Console (Auto-expands on Deploy / Test / Uninstall)",
@@ -309,7 +311,7 @@ namespace AiNetGuard.Gui.Services
             ["UninstallConfirmTitle"] = "High Risk Action — Confirm Full Uninstall",
             ["UninstallConfirmMsg"] = "This operation performs a complete security rollback:\n\n1. Restores Windows Firewall DefaultOutbound=Allow\n2. Deletes all AI-Guard-* rules\n3. Restores physical NIC original DNS and IPv6 bindings\n4. Removes scheduled tasks and install directory ACL lock\n\nAre you sure you want to fully uninstall?",
             ["RescueConfirmTitle"] = "Confirm Emergency Rescue",
-            ["RescueConfirmMsg"] = "Emergency rescue will immediately reset all Windows firewall blocks and restore DHCP DNS auto-acquire to recover connectivity in an emergency.\n\nExecute emergency rescue now?",
+            ["RescueConfirmMsg"] = "Quick Connectivity Rescue undoes ONLY AI-Net-Guard outbound blocks, AI-Guard rules/NRPT, and restores DNS/IPv6 and current-user system proxy from baseline.\n\n• Preserves existing firewall DefaultInboundAction (never forces inbound Allow)\n• Preserves original backups under C:\\AI-Net-Guard\\backup\n• Skips Winsock reset and verifies local recovery & external connectivity separately\n\nExecute Quick Connectivity Rescue now?",
             ["StrictNrptConfirmTitle"] = "Advanced Feature Confirmation — Strict Global NRPT DoH",
             ["StrictNrptConfirmMsg"] = "After enabling Strict Global NRPT DoH (1.1.1.1):\n\n• All system DNS will strictly use encrypted 1.1.1.1 without UDP fallback;\n• If the proxy TUN adapter is not running, domestic and foreign domains cannot be resolved;\n• Recommended only for users running TUN 24/7.\n\nDo you want to proceed?",
             ["V2rayNNoticeTitle"] = "Notice: v2rayN is Running",

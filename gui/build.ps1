@@ -1,16 +1,18 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.6 - build standalone zero-dependency Windows native GUI executable (dist\AI-Net-Guard.exe).
+    AI-Net-Guard v5.10.2 - build standalone zero-dependency Windows native GUI executable (dist\AI-Net-Guard.exe).
 
 .DESCRIPTION
     1. Verifies pure-ASCII encoding & PowerShell AST syntax across all *.ps1 scripts.
-    2. Generates multi-resolution vector shield icon (gui\obj\app.ico: 16, 32, 48, 256 px).
-    3. Packs all 16 core PowerShell scripts + cn-ipv4.txt + ai-domains.txt + docs
+    2. Runs build-time regression gates (STUN ports, browser policies, system proxy/chain, recovery reliability R01-R12).
+    3. Generates multi-resolution vector shield icon (gui\obj\app.ico: 16, 32, 48, 256 px).
+    4. Packs scripts\* + cn-ipv4.txt + ai-domains.txt + Emergency-Rescue.bat + docs
        into gui\obj\payload.zip (embedded inside AI-Net-Guard.exe).
-    4. Compiles gui\AI-Net-Guard.Gui.csproj (net48 native Windows WPF, zero external DLLs)
-       into dist\AI-Net-Guard.exe and writes dist\AI-Net-Guard.exe.sha256.
-    5. Optional -RunSmokeTest builds an isolated asInvoker test binary, renders the
-       live WPF UI, exercises all 16 toggles & presets, and verifies payload extraction.
+    5. Compiles gui\AI-Net-Guard.Gui.csproj (net48 native Windows WPF, zero external DLLs)
+       into dist\AI-Net-Guard.exe, writes dist\AI-Net-Guard.exe.sha256, and bundles
+       dist\AI-Net-Guard-portable.zip (EXE + SHA-256 + Emergency-Rescue.bat + scripts/docs).
+    6. Optional -RunSmokeTest builds an isolated asInvoker test binary, renders the
+       live WPF UI, exercises all 17 toggles & presets, and verifies payload extraction.
 #>
 
 [CmdletBinding()]
@@ -98,6 +100,16 @@ if (Test-Path -LiteralPath $tSysProxyTest) {
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tSysProxyTest
     if ($LASTEXITCODE -ne 0) {
         throw ('system-proxy & chained-outbound regression test failed (exit ' + $LASTEXITCODE + ')')
+    }
+}
+
+# ------------------------------------------------------------------ 1e. Recovery reliability & R01-R12 acceptance gate
+$tRecoveryTest = Join-Path $RepoRoot 'tests\test-recovery-reliability.ps1'
+if (Test-Path -LiteralPath $tRecoveryTest) {
+    Write-BuildStep 'running recovery reliability & R01-R12 acceptance test (tests\test-recovery-reliability.ps1)'
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tRecoveryTest
+    if ($LASTEXITCODE -ne 0) {
+        throw ('recovery reliability regression test failed (exit ' + $LASTEXITCODE + ')')
     }
 }
 
@@ -303,8 +315,6 @@ Get-ChildItem -Path $DistDir -Filter '*.sha256' -ErrorAction SilentlyContinue | 
 Copy-Item -LiteralPath $builtExe -Destination $distExe -Force
 $distRescue = Join-Path $DistDir 'Emergency-Rescue.bat'
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'Emergency-Rescue.bat') -Destination $distRescue -Force
-$distZip = Join-Path $DistDir 'AI-Net-Guard-portable.zip'
-Copy-Item -LiteralPath $payloadZip -Destination $distZip -Force
 
 $sha = [System.Security.Cryptography.SHA256]::Create()
 try {
@@ -317,6 +327,65 @@ finally {
 
 $shaFile = Join-Path $DistDir 'AI-Net-Guard.exe.sha256'
 Set-Content -LiteralPath $shaFile -Value ($hashHex + '  AI-Net-Guard.exe') -Encoding ASCII
+
+# Pack complete portable distribution bundle (GUI EXE + SHA-256 + Emergency-Rescue.bat + scripts & docs)
+Write-BuildStep 'building complete portable bundle (dist\AI-Net-Guard-portable.zip)'
+$distZip = Join-Path $DistDir 'AI-Net-Guard-portable.zip'
+if (Test-Path -LiteralPath $distZip) {
+    Remove-Item -LiteralPath $distZip -Force
+}
+$pZipFs = New-Object System.IO.FileStream($distZip, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+$pZip = New-Object System.IO.Compression.ZipArchive($pZipFs, [System.IO.Compression.ZipArchiveMode]::Create, $false)
+$portableCount = 0
+try {
+    foreach ($bundleFile in @(
+        @{ Path = $distExe; Entry = 'AI-Net-Guard.exe' },
+        @{ Path = $shaFile; Entry = 'AI-Net-Guard.exe.sha256' }
+    )) {
+        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $pZip,
+            $bundleFile.Path,
+            $bundleFile.Entry,
+            [System.IO.Compression.CompressionLevel]::Optimal
+        )
+        $portableCount++
+    }
+    foreach ($pf in $payloadFiles) {
+        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $pZip,
+            $pf.FullName,
+            $pf.Name,
+            [System.IO.Compression.CompressionLevel]::Optimal
+        )
+        $portableCount++
+    }
+    if (Test-Path -LiteralPath $scriptsDir) {
+        foreach ($sf in @(Get-ChildItem -Path $scriptsDir -File)) {
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $pZip,
+                $sf.FullName,
+                ('scripts/' + $sf.Name),
+                [System.IO.Compression.CompressionLevel]::Optimal
+            )
+            $portableCount++
+        }
+    }
+}
+finally {
+    $pZip.Dispose()
+    $pZipFs.Dispose()
+}
+$portableSizeKb = [math]::Round(((Get-Item -LiteralPath $distZip).Length / 1KB), 1)
+Write-Host ('        packed ' + $portableCount + ' files -> dist\AI-Net-Guard-portable.zip (' + $portableSizeKb + ' KB)') -ForegroundColor Green
+
+$tParityTest = Join-Path $RepoRoot 'tests\test-payload-parity.ps1'
+if (Test-Path -LiteralPath $tParityTest) {
+    Write-BuildStep 'verifying payload.zip and portable.zip asset parity (tests\test-payload-parity.ps1)'
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tParityTest
+    if ($LASTEXITCODE -ne 0) {
+        throw ('payload/portable parity check failed (exit ' + $LASTEXITCODE + ')')
+    }
+}
 
 $exeSizeKb = [math]::Round(($exeBytes.Length / 1KB), 1)
 Write-Host ''

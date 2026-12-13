@@ -53,3 +53,4 @@ jobs:
           .\tests\test-stun-ports.ps1
           .\tests\test-browser-policy.ps1
           .\tests\test-system-proxy-and-chain.ps1
+          .\tests\test-recovery-reliability.ps1

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.1 - step 2: static default-deny firewall + CN & TUN allowlist.
+    AI-Net-Guard v5.10.2 - step 2: static default-deny firewall + CN & TUN allowlist.
 
 .DESCRIPTION
     Configures Windows Defender Firewall for the v5.1 zero-switch static guard:
@@ -103,6 +103,16 @@ if (-not $libBrowserKs) {
 }
 . $libBrowserKs
 
+$libRecoveryKs = ''
+foreach ($cand in @((Join-Path $PSScriptRoot 'lib-guard-recovery.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-guard-recovery.ps1'), (Join-Path $Root 'lib-guard-recovery.ps1'))) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libRecoveryKs = $cand; break }
+}
+if (-not $libRecoveryKs) {
+    Write-Host '[!] lib-guard-recovery.ps1 missing - cannot enforce baseline integrity invariants' -ForegroundColor Red
+    exit 1
+}
+. $libRecoveryKs
+
 function Assert-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $p = New-Object Security.Principal.WindowsPrincipal($id)
@@ -155,13 +165,15 @@ if (-not $SkipDnsCheck) {
 }
 
 $BaselineFile = Join-Path $BackupDir 'baseline.json'
-$baselineExisting = $null
-if (Test-Path -LiteralPath $BaselineFile) {
-    try { $baselineExisting = Get-Content -LiteralPath $BaselineFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+$baselineState = Get-GuardBaselineState -BackupDir $BackupDir
+if ($baselineState.Status -eq 'Corrupted') {
+    $candMsg = if ($baselineState.CandidateFiles.Firewall.Count -gt 0) { ' Candidates (not auto-adopted): ' + ($baselineState.CandidateFiles.Firewall -join ', ') } else { '' }
+    throw ('Baseline is corrupted (' + $baselineState.Summary + '). Refusing to overwrite baseline.json or mix batches.' + $candMsg)
 }
-if ($baselineExisting -and $baselineExisting.Firewall -and -not $Force) {
+if ($baselineState.HasFirewall -and -not $Force) {
     throw ('A firewall baseline already exists (' + $BaselineFile + '). Run 09-rollback.ps1 first, or pass -Force to re-apply.')
 }
+$batchIdForFw = if ($baselineState.BatchId) { $baselineState.BatchId } else { $stamp + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8)) }
 
 # Windows New-NetFirewallRule -InterfaceAlias requires the interface alias to
 # exist at rule-creation time (once created, the rule persists across TUN restarts).
@@ -368,7 +380,11 @@ if (-not $SkipRollbackTask) {
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
     Register-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
-    Write-Host ('    task "AI-Guard-Test-Rollback" -> ' + (Get-Date).AddMinutes($RollbackMinutes).ToString('HH:mm:ss'))
+    $rbReadback = Get-GuardRollbackTimerState -TaskName 'AI-Guard-Test-Rollback'
+    if (-not $rbReadback.Verified -or -not $rbReadback.Armed) {
+        throw ('AI-Guard-Test-Rollback registration readback failed (' + $rbReadback.Detail + '); refusing to proceed without verified rollback safety net.')
+    }
+    Write-Host ('    task "AI-Guard-Test-Rollback" verified -> ' + $rbReadback.Detail)
     Write-Host '    After verification run 08-commit.ps1 to cancel it, otherwise it reverts everything.'
 }
 else {
@@ -392,23 +408,10 @@ $allowRules | Select-Object Name, DisplayName, Profile, PolicyStoreSourceType | 
     Set-Content -LiteralPath $allowJson -Encoding UTF8
 Write-Host ('    enabled outbound ALLOW rules: ' + $allowRules.Count + '  -> ' + $allowJson)
 
-$baseline = $null
-if (Test-Path -LiteralPath $BaselineFile) {
-    try { $baseline = Get-Content -LiteralPath $BaselineFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
-}
-if (-not $baseline) {
-    [pscustomobject]@{
-        Created    = (Get-Date).ToString('o')
-        Firewall   = $wfw
-        AllowRules = $allowJson
-    } | ConvertTo-Json | Set-Content -LiteralPath $BaselineFile -Encoding UTF8
-    Write-Host ('    baseline: ' + $BaselineFile) -ForegroundColor DarkGray
-}
-else {
-    $changed = $false
-    if (-not $baseline.Firewall) { $baseline | Add-Member -NotePropertyName Firewall -NotePropertyValue $wfw -Force; $changed = $true }
-    if (-not $baseline.AllowRules) { $baseline | Add-Member -NotePropertyName AllowRules -NotePropertyValue $allowJson -Force; $changed = $true }
-    if ($changed) { $baseline | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $BaselineFile -Encoding UTF8 }
+$regFw = Register-GuardBaselineComponent -BackupDir $BackupDir -Component 'Firewall' -FilePath $wfw -BatchId $batchIdForFw
+$regAr = Register-GuardBaselineComponent -BackupDir $BackupDir -Component 'AllowRules' -FilePath $allowJson -BatchId $regFw.BatchId
+if ($regFw.Updated -or $regAr.Updated) {
+    Write-Host ('    baseline: ' + $BaselineFile + ' (batch=' + $regFw.BatchId + ')') -ForegroundColor DarkGray
 }
 
 $gpoAllow = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Outbound -Action Allow -Enabled True -ErrorAction SilentlyContinue |

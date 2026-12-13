@@ -1020,3 +1020,28 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
 1. **严格 NRPT DoH 强制回读校验（`scripts/lib-guard-common.ps1`、`scripts/01-dns-hardening.ps1`、`scripts/14-apply-policy.ps1`）**：抽离 `Set-GuardStrictNrptDoh`，取消静默 `catch { }`，在策略提交前校验 DoH 模板、`AutoUpgrade`、`AllowFallbackToUdp=false`、全局 NRPT 规则及活跃物理网卡 IPv4 DNS `1.1.1.1`。
 2. **修复失败传播与部分变更告警（`scripts/07-mode.ps1`、`scripts/14-apply-policy.ps1`、`gui/MainWindow.xaml.cs`）**：透传 `07-mode.ps1` 自动修复失败与 `02-killswitch.ps1` 修复退出码，在事务状态增加 `SystemChangesStarted` 以便未提交时提示部分设置可能已变更；GUI 策略应用失败分支统一为中英双语提示 + `StatusTone.Danger`。
 3. **CI 供应链加固与 PowerShell 7 全量单测（`.github/workflows/ci.yml`、`.github/workflows/release-exe.yml`、`.github/dependabot.yml`、`SECURITY.md`）**：全部 Action 锁定不可变 Commit SHA、`release-exe.yml` 关闭 `persist-credentials`、`ci.yml` 新增运行全部 3 套脚本单测的 `PowerShell 7 Regression` Job，并更新 `SECURITY.md` 支持版本表至 `v5.10.x`。
+
+---
+
+### 16.31 v5.10.2：恢复可靠性全面加固、基线四态完整性与 R01–R12 行为门禁（2026-12-13）
+
+面向公开代码审查识别出的 P0/P1/P2 工程可靠性问题，在不改变零常驻静态架构与单文件 WPF 分发形态的前提下，新增共享恢复库 `scripts/lib-guard-recovery.ps1`、唯一策略数据源 `scripts/policy-schema.json` 与三级应急引擎 `scripts/19-emergency-rescue.ps1`：
+
+1. **分级应急恢复（P0，`Emergency-Rescue.bat`、`scripts/19-emergency-rescue.ps1`、`gui/MainWindow.xaml.cs`）**：
+   - 拆分为 **快速恢复联网（Quick）**、**完整卸载（Uninstall）**、**系统网络重置（SystemReset，需输入 `RESET` / `-ConfirmSystemReset` 确认）** 三级模式；全路径彻底移除 `allowinbound` 覆盖，绝不修改用户原有入站默认策略。
+   - 快速恢复模式仅撤销 AI-Net-Guard 自身变更并保留 `backup/` 原始基线与恢复元数据，不执行 `netsh winsock reset`；逐步检查失败状态并分别报告 **本地恢复 / 本地 DNS / 外部连通性**（退出码 `0` 完全恢复 / `10` 本地已恢复但外网未确认 / `2` 部分恢复 / `1` 失败）。
+   - 修复 GUI `RescueBtn_Click` 编码错配（UTF-8）、无条件弹成功及内置兜底误改入站的问题。
+2. **统一基线四态完整性校验与操作前快照（P0，`scripts/lib-guard-recovery.ps1`、`01`/`02`/`09`/`14`、`gui/Services/SystemProbeService.cs`）**：
+   - 新增 `Get-GuardBaselineState` 与 `Register-GuardBaselineComponent`，统一返回 `NotInstalled`、`InstallInterrupted`、`Intact`、`Corrupted` 四态；新基线记录 `SchemaVersion=2`、`BatchId` 与各组件 SHA-256 摘要，兼容既有无摘要旧版 `baseline.json`。
+   - 缺失基线文件时仅允许按 SHA-256 精确校验找回同批次副本，绝不跨批次混用或覆写 `baseline.json`；`09-rollback.ps1` 在 DNS 基线损坏时拒绝自动降级 DHCP 覆写原静态 DNS；`14-apply-policy.ps1` 遇到 `Corrupted` 直接 Fail-Closed（`exit 6`），增量应用前额外保存 `backup\pre-apply-last.json` 与 `backup\last-apply-steps.json`。
+3. **当前用户范围系统代理写入、回读校验与精确撤销（P1，`scripts/lib-guard-recovery.ps1`、`14-apply-policy.ps1`、`09-rollback.ps1`、`gui/MainWindow.xaml.cs`）**：
+   - `Invoke-GuardSystemProxyChange` 默认仅操作当前交互用户（按 SID 去重，不触碰其他已登录 Windows 用户），首次修改前记录原字段存在性与值至 `backup\system-proxy-state.json`，分别回读 WinINET、v2rayN `guiNConfig.json` 与 `guard-policy.json` 并返回真实状态（`0` 全成功 / `7` 部分成功并提示下次启动可能还原 / `1` 失败），彻底消除假成功。
+   - `Restore-GuardSystemProxyState` 仅还原被 AI-Net-Guard 修改过的字段，检测用户后续手动修改并保留用户选择。
+4. **按 `InterfaceGuid` 还原网卡 DNS 与 IPv6（P1，`scripts/lib-guard-recovery.ps1`、`09-rollback.ps1`、`14-apply-policy.ps1`、`07-mode.ps1`）**：
+   - `Resolve-GuardAdapterRestorePlan` 优先按 `InterfaceGuid` 匹配当前设备别名（支持网卡重命名）；严禁把旧配置套用到同名但不同 GUID 的新网卡；未连接的 USB 网卡记入 `backup\pending-adapter-restore.json` 并保留原 DNS 备份，卸载输出按「已恢复 / 暂未连接 / 待确认」分类汇总。
+5. **统一提交顺序与分离验证语义（P1，`scripts/08-commit.ps1`、`scripts/14-apply-policy.ps1`、`scripts/02-killswitch.ps1`）**：
+   - `Invoke-GuardCommitFlow` 改为先确认是否需要事件任务（尊重 `ZeroResidentMonitor=false` 与 `-SkipInstallTasks`），再检查 `07-mode.ps1` 存在性、执行安装、核对退出码并回读计划任务，全部通过后才注销 `AI-Guard-Test-Rollback` 并写入 `logs\committed.txt`（同步修正遗留 `v5.4` 字样）。
+   - GUI 与 CLI 统一默认 45 分钟自动回滚定时并回读实际到期时间；`Invoke-GuardDeploymentVerify` 独立输出策略回读、基础联网与代理出口三项结论（支持 `-ExpectedEgressIps` 与链式代理 `Unconfirmed` 状态）。
+6. **唯一策略数据源、完整便携包与文档口径校准（P2，`scripts/policy-schema.json`、`gui/build.ps1`、`tests/test-payload-parity.ps1`、`tests/test-recovery-reliability.ps1`、`README.md`、`README_EN.md`）**：
+   - 统一 17 项策略（默认开启 16 项：15 项防护/自愈 + 1 项 `AutoSystemProxy` 偏好）、`verify-leak-test.ps1` 退出码 `0–3` 文档与 GUI 弹窗、`09-rollback.ps1` `PENDING_ACTION` 外部待办披露；修复 `dist\AI-Net-Guard-portable.zip` 仅含脚本载荷的问题，现完整打包 `AI-Net-Guard.exe`、`.sha256`、`Emergency-Rescue.bat` 与全部 `scripts/`。
+   - 新增行为级与一致性回归套件 `tests/test-recovery-reliability.ps1`（完整覆盖 R01–R12），纳入 `gui/build.ps1` 与 CI PowerShell 7 门禁。

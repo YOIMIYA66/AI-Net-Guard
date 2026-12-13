@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.1 - zero-resident static guard, persistent GUI/CLI policy engine, multi-core auto node sync, drift quarantine, SMHNR hardening, and event-task manager.
+    AI-Net-Guard v5.10.2 - zero-resident static guard, persistent GUI/CLI policy engine, multi-core auto node sync, drift quarantine, SMHNR hardening, and event-task manager.
 
 .DESCRIPTION
     The guard itself is 100% STATIC in Windows kernel WFP (BFE / tcpip.sys):
@@ -74,6 +74,14 @@ if (-not $libCommon) {
     exit 1
 }
 . $libCommon
+
+$libRecoveryMode = ''
+$recCandidates = @((Join-Path $Root 'scripts\lib-guard-recovery.ps1'), (Join-Path $Root 'lib-guard-recovery.ps1'))
+if ($PSScriptRoot) { $recCandidates = @((Join-Path $PSScriptRoot 'lib-guard-recovery.ps1')) + $recCandidates }
+foreach ($cand in $recCandidates) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libRecoveryMode = $cand; break }
+}
+if ($libRecoveryMode) { . $libRecoveryMode }
 
 function Get-GuardPolicy {
     $pol = [ordered]@{
@@ -1879,7 +1887,7 @@ function Register-ZeroResidentEventTask([string]$ModeScriptPath, [string]$ExtraF
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>AI-Net-Guard v5.10.1 zero-resident network &amp; sleep-resume event handler (wakes on TUN/NIC connect/disconnect, boot, and standby resume; 0 MB idle RAM).</Description>
+    <Description>AI-Net-Guard v5.10.2 zero-resident network &amp; sleep-resume event handler (wakes on TUN/NIC connect/disconnect, boot, and standby resume; 0 MB idle RAM).</Description>
   </RegistrationInfo>
   <Triggers>
     <BootTrigger>
@@ -2117,8 +2125,19 @@ function Show-Status {
     else { 'stopped' }
 
     Write-Host ''
-    Write-Host '=== AI-Net-Guard v5.10.1 Status (read-only) ===' -ForegroundColor Cyan
+    Write-Host '=== AI-Net-Guard v5.10.2 Status (read-only) ===' -ForegroundColor Cyan
     Write-Host ('TUN : ' + $tunLabel + '   core : ' + $coreLabel)
+    if (Get-Command Get-GuardBaselineState -ErrorAction SilentlyContinue) {
+        $bSt = Get-GuardBaselineState -BackupDir (Join-Path $Root 'backup')
+        $bCol = switch ($bSt.Status) { 'Intact' { 'Green' } 'NotInstalled' { 'DarkGray' } 'InstallInterrupted' { 'Yellow' } default { 'Red' } }
+        Write-Host ('  baseline state    : ' + $bSt.Status + ' (' + $bSt.Summary + ')') -ForegroundColor $bCol
+    }
+    if (-not $script:ReadOnlyStatusMode -and (Get-Command Get-GuardRollbackTimerState -ErrorAction SilentlyContinue)) {
+        $rbTm = Get-GuardRollbackTimerState
+        if ($rbTm.Armed) {
+            Write-Host ('  rollback timer    : ARMED (' + $rbTm.Detail + ')') -ForegroundColor Yellow
+        }
+    }
     if (Test-Path -LiteralPath $protectedLockFile) {
         Write-Host '  Protected lock    : ACTIVE (backup\protected-lock.flag - Auto tasks keep CN direct disabled)' -ForegroundColor Yellow
     }
@@ -2362,7 +2381,7 @@ function Show-Status {
 }
 
 function Invoke-UpgradeV54 {
-    Say '[+] upgrading live installation in-place to AI-Net-Guard v5.10.1 (zero-resident + multi-core + SMHNR-off + sleep-resume)...'
+    Say '[+] upgrading live installation in-place to AI-Net-Guard v5.10.2 (zero-resident + multi-core + SMHNR-off + sleep-resume)...'
 
     # 1. Backfill new rollback fields into existing DNS baseline JSON without altering original values
     $bf = Join-Path $Root 'backup\baseline.json'
@@ -3289,14 +3308,32 @@ function Ensure-Guard {
             try {
                 $b = Get-NetAdapterBinding -Name $ni.Name -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue
                 if ($b -and $b.Enabled) {
-                    $tracked = @()
+                    $tracked = New-Object System.Collections.Generic.List[object]
+                    $alreadyTracked = $false
+                    $niGuid = if (Get-Command ConvertTo-GuardNormalizedGuid -ErrorAction SilentlyContinue) { ConvertTo-GuardNormalizedGuid -Guid ([string]$ni.Id) } else { [string]$ni.Id }
                     if (Test-Path -LiteralPath $hotplugFile) {
-                        try { $tracked = @(Get-Content -LiteralPath $hotplugFile -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { $tracked = @() }
+                        try {
+                            foreach ($tItem in @(Get-Content -LiteralPath $hotplugFile -Raw -Encoding UTF8 | ConvertFrom-Json)) {
+                                if ($null -eq $tItem) { continue }
+                                $tracked.Add($tItem)
+                                if ($tItem -is [string] -and $tItem -ieq $ni.Name) { $alreadyTracked = $true }
+                                elseif ($tItem.PSObject.Properties['InterfaceGuid'] -and $niGuid -and ([string]$tItem.InterfaceGuid -ieq $niGuid)) { $alreadyTracked = $true }
+                                elseif ((-not $niGuid) -and $tItem.PSObject.Properties['Name'] -and ([string]$tItem.Name -ieq $ni.Name)) { $alreadyTracked = $true }
+                            }
+                        } catch { }
                     }
-                    if ($tracked -notcontains $ni.Name) {
-                        $tracked += $ni.Name
+                    if (-not $alreadyTracked) {
+                        $tracked.Add([pscustomobject]@{
+                            InterfaceGuid = $niGuid
+                            Name          = [string]$ni.Name
+                            Description   = [string]$ni.Description
+                        })
                         New-Item -ItemType Directory -Path (Split-Path $hotplugFile) -Force | Out-Null
-                        $tracked | ConvertTo-Json | Set-Content -LiteralPath $hotplugFile -Encoding UTF8
+                        [object[]]$hpArr = $tracked.ToArray()
+                        $hpJson = ConvertTo-Json -InputObject $hpArr -Depth 4
+                        if (-not $hpJson.TrimStart().StartsWith('[')) { $hpJson = '[' + $hpJson + ']' }
+                        $utf8Hp = New-Object System.Text.UTF8Encoding($false)
+                        [System.IO.File]::WriteAllText($hotplugFile, $hpJson + [Environment]::NewLine, $utf8Hp)
                     }
                     Disable-NetAdapterBinding -Name $ni.Name -ComponentID 'ms_tcpip6' -ErrorAction Stop
                     $script:repairedItems += ('IPv6-off:' + $ni.Name)

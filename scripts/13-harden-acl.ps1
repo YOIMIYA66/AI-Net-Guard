@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.1 - lock the install directory ACL (O1) and run the first
-    elevated v5.4 verification (O2).
+    AI-Net-Guard v5.10.2 - lock the install directory ACL (O1) and run the first
+    elevated verification (O2).
 
 .DESCRIPTION
     AI-Guard-Mode-Event / AI-Guard-Mode-Fallback run 07-mode.ps1 as SYSTEM, and
@@ -104,7 +104,7 @@ if ($SyncWorkspace) {
         exit 1
     }
     $synced = 0
-    foreach ($pat in @('*.ps1', 'CURRENT-IMPLEMENTATION.md', 'README.md', 'README_EN.md')) {
+    foreach ($pat in @('*.ps1', 'Emergency-Rescue.bat', 'CURRENT-IMPLEMENTATION.md', 'README.md', 'README_EN.md')) {
         foreach ($sf in @(Get-ChildItem -Path (Join-Path $WorkspaceRoot $pat) -File -ErrorAction SilentlyContinue)) {
             Copy-Item -LiteralPath $sf.FullName -Destination (Join-Path $Root $sf.Name) -Force
             $synced++
@@ -114,7 +114,7 @@ if ($SyncWorkspace) {
     if (Test-Path -LiteralPath $wsScripts) {
         $rootScripts = Join-Path $Root 'scripts'
         if (-not (Test-Path -LiteralPath $rootScripts)) { New-Item -ItemType Directory -Path $rootScripts -Force | Out-Null }
-        foreach ($sf in @(Get-ChildItem -Path (Join-Path $wsScripts '*.ps1') -File -ErrorAction SilentlyContinue)) {
+        foreach ($sf in @(Get-ChildItem -Path $wsScripts -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.ps1', '.json', '.bat') })) {
             Copy-Item -LiteralPath $sf.FullName -Destination (Join-Path $rootScripts $sf.Name) -Force
             $synced++
         }
@@ -132,7 +132,7 @@ if ($Undo) {
 
 # ---------------------------------------------------------------- 1. ACL lock
 Write-Host ''
-Write-Host '=== AI-Net-Guard v5.10.1: install directory ACL hardening (O1) ===' -ForegroundColor Cyan
+Write-Host '=== AI-Net-Guard v5.10.2: install directory ACL hardening (O1) ===' -ForegroundColor Cyan
 $before = @(Get-InstallAclIssues -Path $Root)
 Write-Host ('    issues before: ' + $before.Count)
 $before | Select-Object -First 6 | ForEach-Object { Write-Host ('      ' + $_) -ForegroundColor DarkGray }
