@@ -1,8 +1,8 @@
-# AI-Net-Guard v5.10.2 - shared recovery, baseline integrity, adapter GUID matching,
+# AI-Net-Guard v5.10.3 - shared recovery, baseline integrity, adapter GUID matching,
 # scoped system proxy management, commit orchestration, and rescue engine helpers.
 # Pure ASCII script. Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
-$script:GuardRecoveryVersion = '5.10.2'
+$script:GuardRecoveryVersion = '5.10.3'
 $script:GuardBaselineSchemaVersion = 2
 
 function Write-GuardUtf8NoBomAtomic {
@@ -542,6 +542,180 @@ function Write-GuardApplyStepJournal {
     return $journalPath
 }
 
+function Write-GuardOperationJournalState {
+    param([Parameter(Mandatory = $true)][object]$Journal)
+    $payload = [pscustomobject]@{
+        SchemaVersion        = 2
+        OperationId          = [string]$Journal.OperationId
+        OperationType        = [string]$Journal.OperationType
+        StartedAt            = [string]$Journal.StartedAt
+        UpdatedAt            = [string]$Journal.UpdatedAt
+        CompletedAt          = $Journal.CompletedAt
+        OverallStatus        = [string]$Journal.OverallStatus
+        ExitCode             = $Journal.ExitCode
+        DesiredPolicy        = $Journal.DesiredPolicy
+        ActualSystemSnapshot = $Journal.ActualSystemSnapshot
+        ActualAfterSnapshot  = $Journal.ActualAfterSnapshot
+        Steps                = [object[]]$Journal.Steps.ToArray()
+    }
+    Write-GuardUtf8NoBomAtomic -Path $Journal.JournalPath -Content (($payload | ConvertTo-Json -Depth 10) + [Environment]::NewLine)
+}
+
+function Start-GuardOperationJournal {
+    param(
+        [Parameter(Mandatory = $true)][string]$BackupDir,
+        [Parameter(Mandatory = $true)][string]$OperationType,
+        [AllowNull()]$DesiredPolicy = $null,
+        [AllowNull()]$ActualSystemSnapshot = $null,
+        [string]$OperationId = '',
+        [string]$Note = 'pre-apply'
+    )
+    New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
+    $now = (Get-Date).ToString('o')
+    $opId = if ($OperationId) { $OperationId } else { 'op-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8)) }
+
+    # Keep the evidence of an unfinished operation before this run replaces the journal.
+    $journalPath = Join-Path $BackupDir 'last-apply-steps.json'
+    if (Test-Path -LiteralPath $journalPath) {
+        try {
+            $prior = ([System.IO.File]::ReadAllText($journalPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json -ErrorAction Stop
+            if ($prior -and $prior.PSObject.Properties['OverallStatus'] -and ([string]$prior.OverallStatus -eq 'InProgress')) {
+                Copy-Item -LiteralPath $journalPath -Destination (Join-Path $BackupDir 'last-apply-steps.interrupted.json') -Force -ErrorAction Stop
+            }
+        }
+        catch { }
+    }
+
+    $lastPath = Join-Path $BackupDir 'pre-apply-last.json'
+    $prevPath = Join-Path $BackupDir 'pre-apply-prev.json'
+    if (Test-Path -LiteralPath $lastPath) {
+        try { Copy-Item -LiteralPath $lastPath -Destination $prevPath -Force -ErrorAction Stop } catch { }
+    }
+    $pre = [pscustomobject]@{
+        SchemaVersion        = 2
+        OperationId          = $opId
+        CreatedAt            = $now
+        Note                 = $Note
+        Policy               = $DesiredPolicy
+        DesiredPolicy        = $DesiredPolicy
+        ActualSystemSnapshot = $ActualSystemSnapshot
+    }
+    Write-GuardUtf8NoBomAtomic -Path $lastPath -Content (($pre | ConvertTo-Json -Depth 10) + [Environment]::NewLine)
+
+    $journal = [pscustomobject]@{
+        SchemaVersion        = 2
+        OperationId          = $opId
+        OperationType        = $OperationType
+        StartedAt            = $now
+        UpdatedAt            = $now
+        CompletedAt          = $null
+        OverallStatus        = 'InProgress'
+        ExitCode             = $null
+        DesiredPolicy        = $DesiredPolicy
+        ActualSystemSnapshot = $ActualSystemSnapshot
+        ActualAfterSnapshot  = $null
+        Steps                = (New-Object System.Collections.Generic.List[object])
+        BackupDir            = $BackupDir
+        JournalPath          = (Join-Path $BackupDir 'last-apply-steps.json')
+    }
+    Write-GuardOperationJournalState -Journal $journal
+    return $journal
+}
+
+function Add-GuardOperationStep {
+    param(
+        [Parameter(Mandatory = $true)][object]$Journal,
+        [Parameter(Mandatory = $true)][string]$Step,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Before,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Target,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Readback,
+        [Parameter(Mandatory = $true)][string]$Status,
+        [AllowEmptyString()][string]$Detail = ''
+    )
+    if ($null -eq $Journal) { throw 'Cannot record an operation step without a journal' }
+    $Journal.Steps.Add([pscustomobject]@{
+        Step       = $Step
+        Before     = $Before
+        Target     = $Target
+        Readback   = $Readback
+        Status     = $Status
+        Detail     = $Detail
+        RecordedAt = (Get-Date).ToString('o')
+    })
+    $Journal.UpdatedAt = (Get-Date).ToString('o')
+    Write-GuardOperationJournalState -Journal $Journal
+    return $Journal
+}
+
+function Complete-GuardOperationJournal {
+    param(
+        [Parameter(Mandatory = $true)][object]$Journal,
+        [Parameter(Mandatory = $true)][string]$OverallStatus,
+        [Parameter(Mandatory = $true)][int]$ExitCode,
+        [AllowNull()]$ActualAfterSnapshot = $null
+    )
+    if ($null -eq $Journal) { throw 'Cannot complete a null journal' }
+    if ($PSBoundParameters.ContainsKey('ActualAfterSnapshot')) {
+        $Journal.ActualAfterSnapshot = $ActualAfterSnapshot
+    }
+    $Journal.OverallStatus = $OverallStatus
+    $Journal.ExitCode = $ExitCode
+    $Journal.CompletedAt = (Get-Date).ToString('o')
+    $Journal.UpdatedAt = $Journal.CompletedAt
+    Write-GuardOperationJournalState -Journal $Journal
+    return $Journal
+}
+
+function Get-GuardInterruptedOperationState {
+    param([Parameter(Mandatory = $true)][string]$BackupDir)
+
+    $journalPath = Join-Path $BackupDir 'last-apply-steps.json'
+    $journalInterrupted = $false
+    $opId = ''
+    $opType = ''
+    $startedAt = ''
+    $lastStep = ''
+    if (Test-Path -LiteralPath $journalPath) {
+        try {
+            $j = ([System.IO.File]::ReadAllText($journalPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json -ErrorAction Stop
+            if ($j -and $j.PSObject.Properties['OverallStatus'] -and ([string]$j.OverallStatus -eq 'InProgress')) {
+                $journalInterrupted = $true
+                if ($j.PSObject.Properties['OperationId']) { $opId = [string]$j.OperationId }
+                if ($j.PSObject.Properties['OperationType']) { $opType = [string]$j.OperationType }
+                if ($j.PSObject.Properties['StartedAt']) { $startedAt = [string]$j.StartedAt }
+                $completed = @(@($j.Steps) | Where-Object { $_ -and $_.PSObject.Properties['Status'] -and ([string]$_.Status -ne 'Failed') })
+                if ($completed.Count -gt 0) { $lastStep = [string]$completed[$completed.Count - 1].Step }
+            }
+        }
+        catch { }
+    }
+
+    $proxyState = Get-GuardInterruptedProxyState -BackupDir $BackupDir
+    $proxySids = [string[]]@($proxyState.InterruptedSids)
+    $hasInterrupted = ($journalInterrupted -or ($proxySids.Count -gt 0))
+
+    $parts = New-Object System.Collections.Generic.List[string]
+    if ($journalInterrupted) {
+        $parts.Add('operation ' + $opId + ' (' + $opType + ', started ' + $startedAt + ') is still InProgress; last completed step=' + $(if ($lastStep) { $lastStep } else { '<none>' }))
+    }
+    if ($proxySids.Count -gt 0) {
+        $parts.Add('system proxy write interrupted for SID(s): ' + ($proxySids -join ', '))
+    }
+    $summary = if ($hasInterrupted) { 'Interrupted AI-Net-Guard operation detected: ' + ($parts -join '; ') } else { 'No interrupted AI-Net-Guard operation' }
+
+    return [pscustomobject]@{
+        HasInterrupted      = $hasInterrupted
+        OperationId         = $opId
+        OperationType       = $opType
+        StartedAt           = $startedAt
+        LastCompletedStep   = $lastStep
+        InterruptedProxySids = $proxySids
+        JournalInProgress   = $journalInterrupted
+        ProxyState          = $proxyState
+        Summary             = $summary
+    }
+}
+
 # ==============================================================================
 # 2. Adapter Identity Restoration by InterfaceGuid (R07, R08)
 # ==============================================================================
@@ -821,10 +995,379 @@ function Write-GuardPendingAdapterRestore {
         RecordedAt    = (Get-Date).ToString('o')
         DnsBackupPath = $DnsBackupPath
         PendingCount  = $items.Count
-        Adapters      = $items
+        Adapters      = [object[]]@($items)
     }
     Write-GuardUtf8NoBomAtomic -Path $path -Content (($payload | ConvertTo-Json -Depth 6) + [Environment]::NewLine)
     return $path
+}
+
+function Invoke-GuardPendingAdapterReplay {
+    param(
+        [Parameter(Mandatory = $true)][string]$BackupDir,
+        [AllowNull()][object[]]$CurrentAdapters = @(),
+        [scriptblock]$ApplyDnsHook = $null,
+        [scriptblock]$ApplyIpv6Hook = $null
+    )
+
+    $pendingPath = Join-Path $BackupDir 'pending-adapter-restore.json'
+    $restored = New-Object System.Collections.Generic.List[string]
+    $remaining = New-Object System.Collections.Generic.List[object]
+    $errors = New-Object System.Collections.Generic.List[string]
+
+    $items = @()
+    $dnsBackupPath = ''
+    if (Test-Path -LiteralPath $pendingPath) {
+        try {
+            $obj = ([System.IO.File]::ReadAllText($pendingPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json -ErrorAction Stop
+            if ($obj -and $obj.PSObject.Properties['Adapters']) { $items = @($obj.Adapters) }
+            if ($obj -and $obj.PSObject.Properties['DnsBackupPath']) { $dnsBackupPath = [string]$obj.DnsBackupPath }
+        }
+        catch {
+            return [pscustomobject]@{
+                RestoredCount = 0; RemainingCount = 0; FailedCount = 1
+                Restored = [string[]]@(); Remaining = [object[]]@(); Errors = [string[]]@('reading pending-adapter-restore.json failed: ' + $_.Exception.Message)
+            }
+        }
+    }
+    if ($items.Count -eq 0) {
+        return [pscustomobject]@{
+            RestoredCount = 0; RemainingCount = 0; FailedCount = 0
+            Restored = [string[]]@(); Remaining = [object[]]@(); Errors = [string[]]@()
+        }
+    }
+
+    $liveByGuid = @{}
+    foreach ($ca in @($CurrentAdapters)) {
+        if (-not $ca) { continue }
+        $st = if ($ca.PSObject.Properties['Status'] -and $null -ne $ca.Status) { [string]$ca.Status } else { '' }
+        if ($st -ieq 'Not Present') { continue }
+        $n = if ($ca.PSObject.Properties['Name'] -and $ca.Name) { [string]$ca.Name } else { '' }
+        if (-not $n) { continue }
+        $gRaw = ''
+        if ($ca.PSObject.Properties['InterfaceGuid'] -and $ca.InterfaceGuid) { $gRaw = [string]$ca.InterfaceGuid }
+        elseif ($ca.PSObject.Properties['Id'] -and $ca.Id) { $gRaw = [string]$ca.Id }
+        $g = ConvertTo-GuardNormalizedGuid -Guid $gRaw
+        if ($g -and -not $liveByGuid.ContainsKey($g)) { $liveByGuid[$g] = $n }
+    }
+
+    foreach ($item in $items) {
+        if (-not $item) { continue }
+        $g = if ($item.PSObject.Properties['InterfaceGuid']) { ConvertTo-GuardNormalizedGuid -Guid ([string]$item.InterfaceGuid) } else { '' }
+        if (-not $g -or -not $liveByGuid.ContainsKey($g)) {
+            $remaining.Add($item)
+            continue
+        }
+        $alias = $liveByGuid[$g]
+        $itemSource = if ($item.PSObject.Properties['Source'] -and $item.Source) { [string]$item.Source } else { '' }
+        $isHotplugOnly = ($itemSource -in @('Hotplug', 'HotplugLegacy'))
+        $wasStatic = [bool]($item.PSObject.Properties['WasStatic'] -and $item.WasStatic)
+        $servers = @()
+        if ($item.PSObject.Properties['Ipv4Servers'] -and $null -ne $item.Ipv4Servers) { $servers = @($item.Ipv4Servers | Where-Object { $_ }) }
+        $hasIpv6 = ($item.PSObject.Properties.Name -contains 'Ipv6Binding') -and ($null -ne $item.Ipv6Binding)
+        try {
+            if (-not $isHotplugOnly) {
+                if ($null -ne $ApplyDnsHook) {
+                    & $ApplyDnsHook $alias $wasStatic $servers
+                }
+                elseif ($wasStatic -and $servers.Count -gt 0) {
+                    Set-DnsClientServerAddress -InterfaceAlias $alias -ServerAddresses $servers -ErrorAction Stop
+                }
+                else {
+                    Set-DnsClientServerAddress -InterfaceAlias $alias -ResetServerAddresses -ErrorAction Stop
+                }
+            }
+            if ($hasIpv6) {
+                $enableV6 = [bool]$item.Ipv6Binding
+                if ($null -ne $ApplyIpv6Hook) {
+                    & $ApplyIpv6Hook $alias $enableV6
+                }
+                elseif ($enableV6) {
+                    Enable-NetAdapterBinding -Name $alias -ComponentID 'ms_tcpip6' -ErrorAction Stop
+                }
+                else {
+                    Disable-NetAdapterBinding -Name $alias -ComponentID 'ms_tcpip6' -ErrorAction Stop
+                }
+            }
+            $restored.Add($alias + ' [' + $g + ']')
+        }
+        catch {
+            $errors.Add($alias + ': ' + $_.Exception.Message)
+            $remaining.Add($item)
+        }
+    }
+
+    [void](Write-GuardPendingAdapterRestore -BackupDir $BackupDir -PendingItems $remaining.ToArray() -DnsBackupPath $dnsBackupPath)
+    return [pscustomobject]@{
+        RestoredCount = $restored.Count
+        RemainingCount = $remaining.Count
+        FailedCount   = $errors.Count
+        Restored      = [string[]]$restored.ToArray()
+        Remaining     = [object[]]$remaining.ToArray()
+        Errors        = [string[]]$errors.ToArray()
+    }
+}
+
+# ==============================================================================
+# 2b. Adapter DNS/IPv6 Ownership Attribution Ledger (backup\adapter-ownership.json)
+# ==============================================================================
+
+function ConvertTo-GuardDnsSetText {
+    param([AllowNull()][object[]]$Servers)
+    $norm = @(@($Servers) | Where-Object { $null -ne $_ -and ([string]$_).Trim() } |
+        ForEach-Object { ([string]$_).Trim().ToLowerInvariant() } | Select-Object -Unique | Sort-Object)
+    return ($norm -join ',')
+}
+
+function Read-GuardAdapterOwnershipLedger {
+    param([Parameter(Mandatory = $true)][string]$BackupDir)
+    $map = @{}
+    $path = Join-Path $BackupDir 'adapter-ownership.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $map }
+    try {
+        $obj = ([System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json -ErrorAction Stop
+        if ($obj -and $obj.PSObject.Properties['Adapters'] -and $obj.Adapters) {
+            foreach ($a in @($obj.Adapters)) {
+                if (-not $a) { continue }
+                $g = ConvertTo-GuardNormalizedGuid -Guid ([string]$a.InterfaceGuid)
+                if ($g) { $map[$g] = $a }
+            }
+        }
+    }
+    catch { }
+    return $map
+}
+
+function Save-GuardAdapterOwnershipLedger {
+    param(
+        [Parameter(Mandatory = $true)][string]$BackupDir,
+        [AllowNull()][object[]]$Entries = @(),
+        [string]$BatchId = '',
+        [string]$OperationId = ''
+    )
+    New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
+    $path = Join-Path $BackupDir 'adapter-ownership.json'
+    $records = Read-GuardAdapterOwnershipLedger -BackupDir $BackupDir
+    $order = New-Object System.Collections.Generic.List[string]
+    foreach ($g in @($records.Keys)) { $order.Add($g) }
+
+    $now = (Get-Date).ToString('o')
+    $saved = New-Object System.Collections.Generic.List[string]
+    $updated = New-Object System.Collections.Generic.List[string]
+    $skipped = New-Object System.Collections.Generic.List[string]
+
+    # Entries arrive as hashtables (scripts) or pscustomobjects (JSON readback).
+    $hasKey = {
+        param($Entry, [string]$Key)
+        if ($Entry -is [System.Collections.IDictionary]) { return ($Entry.Contains($Key) -and ($null -ne $Entry[$Key])) }
+        return [bool]($Entry.PSObject.Properties[$Key] -and ($null -ne $Entry.$Key))
+    }
+
+    foreach ($e in @($Entries)) {
+        if (-not $e) { continue }
+        $g = ConvertTo-GuardNormalizedGuid -Guid ([string]$e.InterfaceGuid)
+        if (-not $g) { $skipped.Add([string]$e.InterfaceGuid + ' (invalid InterfaceGuid)'); continue }
+
+        $hasWrittenDns = [bool](& $hasKey $e 'LastWrittenDns')
+        $hasWrittenIpv6 = [bool](& $hasKey $e 'LastWrittenIpv6')
+        $hasOrigName = [bool](& $hasKey $e 'OriginalName')
+        $hasDesc = [bool](& $hasKey $e 'Description')
+
+        if ($records.ContainsKey($g)) {
+            # Original* is captured once per adapter GUID; re-applies never overwrite it.
+            $rec = $records[$g]
+            if ($hasWrittenDns) {
+                $rec | Add-Member -NotePropertyName 'LastWrittenDns' -NotePropertyValue ([string[]]@($e.LastWrittenDns)) -Force
+                $rec | Add-Member -NotePropertyName 'LastWrittenByGuard' -NotePropertyValue $true -Force
+            }
+            if ($hasWrittenIpv6) {
+                $rec | Add-Member -NotePropertyName 'LastWrittenIpv6' -NotePropertyValue ([bool]$e.LastWrittenIpv6) -Force
+            }
+            if ($hasOrigName -and -not [string]$rec.OriginalName) { $rec | Add-Member -NotePropertyName 'OriginalName' -NotePropertyValue ([string]$e.OriginalName) -Force }
+            if ($hasDesc -and -not [string]$rec.Description) { $rec | Add-Member -NotePropertyName 'Description' -NotePropertyValue ([string]$e.Description) -Force }
+            if ($OperationId) { $rec | Add-Member -NotePropertyName 'OperationId' -NotePropertyValue $OperationId -Force }
+            $rec | Add-Member -NotePropertyName 'UpdatedAt' -NotePropertyValue $now -Force
+            $updated.Add($g)
+            continue
+        }
+
+        # A new GUID is only attributed when its pre-change state is known; never guess ownership.
+        if (-not (& $hasKey $e 'OriginalWasStatic') -or -not ($e.OriginalWasStatic -is [bool])) {
+            $skipped.Add($g + ' (no original DNS snapshot supplied)')
+            continue
+        }
+        $origV6 = $null
+        if (& $hasKey $e 'OriginalIpv6Binding') { $origV6 = [bool]$e.OriginalIpv6Binding }
+        $lastDns = if ($hasWrittenDns) { [string[]]@($e.LastWrittenDns) } else { [string[]]@() }
+        $lastV6 = if ($hasWrittenIpv6) { [bool]$e.LastWrittenIpv6 } else { $null }
+        $records[$g] = [pscustomobject]@{
+            InterfaceGuid         = $g
+            OriginalName          = if ($hasOrigName) { [string]$e.OriginalName } else { '' }
+            Description           = if ($hasDesc) { [string]$e.Description } else { '' }
+            BatchId               = if ((& $hasKey $e 'BatchId') -and $e.BatchId) { [string]$e.BatchId } else { $BatchId }
+            OperationId           = if ((& $hasKey $e 'OperationId') -and $e.OperationId) { [string]$e.OperationId } elseif ($OperationId) { $OperationId } else { '' }
+            CapturedAt            = $now
+            UpdatedAt             = $now
+            OriginalWasStatic     = [bool]$e.OriginalWasStatic
+            OriginalIpv4Servers   = [string[]]@($e.OriginalIpv4Servers | Where-Object { $_ })
+            OriginalIpv6Binding   = $origV6
+            LastWrittenDns        = $lastDns
+            LastWrittenIpv6       = $lastV6
+            LastWrittenByGuard    = [bool]($hasWrittenDns -or $hasWrittenIpv6)
+        }
+        $order.Add($g)
+        $saved.Add($g)
+    }
+
+    $adapters = @($order | ForEach-Object { $records[$_] })
+    $payload = [pscustomobject]@{
+        SchemaVersion = 1
+        Version       = $script:GuardRecoveryVersion
+        BatchId       = $BatchId
+        OperationId   = $OperationId
+        UpdatedAt     = $now
+        AdapterCount  = $adapters.Count
+        Adapters      = $adapters
+    }
+    Write-GuardUtf8NoBomAtomic -Path $path -Content (($payload | ConvertTo-Json -Depth 6) + [Environment]::NewLine)
+    return [pscustomobject]@{
+        Path         = $path
+        AdapterCount = $adapters.Count
+        SavedCount   = $saved.Count
+        UpdatedCount = $updated.Count
+        SkippedCount = $skipped.Count
+        Saved        = [string[]]$saved.ToArray()
+        Updated      = [string[]]$updated.ToArray()
+        Skipped      = [string[]]$skipped.ToArray()
+    }
+}
+
+function Resolve-GuardOwnershipFallbackPlan {
+    param(
+        [Parameter(Mandatory = $true)][string]$BackupDir,
+        [AllowNull()][object[]]$CurrentAdapters = @(),
+        [AllowNull()][hashtable]$CurrentDnsMap = $null
+    )
+
+    $ledger = Read-GuardAdapterOwnershipLedger -BackupDir $BackupDir
+    $dnsMap = if ($null -ne $CurrentDnsMap) { $CurrentDnsMap } else { @{} }
+
+    $toRestore = New-Object System.Collections.Generic.List[object]
+    $userModified = New-Object System.Collections.Generic.List[object]
+    $needsConfirm = New-Object System.Collections.Generic.List[object]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($ca in @($CurrentAdapters)) {
+        if (-not $ca) { continue }
+        $st = if ($ca.PSObject.Properties['Status'] -and $null -ne $ca.Status) { [string]$ca.Status } else { '' }
+        if ($st -ieq 'Not Present') { continue }
+        $name = if ($ca.PSObject.Properties['Name'] -and $ca.Name) { [string]$ca.Name } else { '' }
+        if (-not $name) { continue }
+        $desc = ''
+        if ($ca.PSObject.Properties['InterfaceDescription'] -and $ca.InterfaceDescription) { $desc = [string]$ca.InterfaceDescription }
+        elseif ($ca.PSObject.Properties['Description'] -and $ca.Description) { $desc = [string]$ca.Description }
+        if ($desc -match '(?i)Wintun|sing-tun|Mihomo|Loopback') { continue }
+        if ($name -match '(?i)Loopback') { continue }
+
+        $guidRaw = ''
+        if ($ca.PSObject.Properties['InterfaceGuid'] -and $ca.InterfaceGuid) { $guidRaw = [string]$ca.InterfaceGuid }
+        elseif ($ca.PSObject.Properties['Id'] -and $ca.Id) { $guidRaw = [string]$ca.Id }
+        $guid = ConvertTo-GuardNormalizedGuid -Guid $guidRaw
+        $seenKey = if ($guid) { $guid } else { $name }
+        if (-not $seen.Add($seenKey)) { continue }
+
+        $curDns = $null
+        foreach ($key in @($guid, $guidRaw, $name)) {
+            if ($key -and $dnsMap.ContainsKey($key)) {
+                $v = $dnsMap[$key]
+                if ($null -ne $v -and $v.PSObject.Properties['ServerAddresses']) { $v = $v.ServerAddresses }
+                $curDns = @($v | Where-Object { $null -ne $_ -and ([string]$_).Trim() } | ForEach-Object { ([string]$_).Trim() })
+                break
+            }
+        }
+        if ($null -eq $curDns) {
+            try {
+                $d = Get-DnsClientServerAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction Stop
+                $curDns = @($d.ServerAddresses | Where-Object { $null -ne $_ -and ([string]$_).Trim() } | ForEach-Object { ([string]$_).Trim() })
+            }
+            catch { $curDns = @() }
+        }
+
+        $entry = $null
+        if ($guid -and $ledger.ContainsKey($guid)) { $entry = $ledger[$guid] }
+        if ($null -eq $entry) {
+            # Ownership is NEVER inferred from the DNS address itself, even for project resolvers.
+            $needsConfirm.Add([pscustomobject]@{
+                CurrentAlias   = $name
+                InterfaceGuid  = $guid
+                Description    = $desc
+                CurrentDns     = [string[]]$curDns
+                Classification = 'Unattributed'
+                Reason         = 'adapter is not recorded in adapter-ownership.json; pre-existing custom DNS cannot be distinguished from AI-Net-Guard DNS, so current settings were left untouched'
+            })
+            continue
+        }
+
+        $origName = if ($entry.PSObject.Properties['OriginalName']) { [string]$entry.OriginalName } else { '' }
+        $origDesc = if ($entry.PSObject.Properties['Description']) { [string]$entry.Description } else { $desc }
+        $lastDns = @()
+        if ($entry.PSObject.Properties['LastWrittenDns'] -and $null -ne $entry.LastWrittenDns) { $lastDns = @($entry.LastWrittenDns) }
+        $origServers = @()
+        if ($entry.PSObject.Properties['OriginalIpv4Servers'] -and $null -ne $entry.OriginalIpv4Servers) { $origServers = @($entry.OriginalIpv4Servers | Where-Object { $_ }) }
+
+        if ((ConvertTo-GuardDnsSetText $curDns) -ne (ConvertTo-GuardDnsSetText $lastDns)) {
+            $userModified.Add([pscustomobject]@{
+                CurrentAlias   = $name
+                InterfaceGuid  = $guid
+                OriginalName   = $origName
+                Description    = $origDesc
+                CurrentDns     = [string[]]$curDns
+                LastWrittenDns = [string[]]$lastDns
+                Classification = 'OwnedUserModified'
+                Reason         = 'current DNS differs from the last AI-Net-Guard write recorded for this adapter; current settings were preserved'
+            })
+            continue
+        }
+
+        if (-not ($entry.PSObject.Properties['OriginalWasStatic'] -and ($entry.OriginalWasStatic -is [bool]))) {
+            $needsConfirm.Add([pscustomobject]@{
+                CurrentAlias   = $name
+                InterfaceGuid  = $guid
+                OriginalName   = $origName
+                Description    = $origDesc
+                CurrentDns     = [string[]]$curDns
+                Classification = 'Unattributed'
+                Reason         = 'adapter-ownership.json entry lacks an original DNS snapshot; current settings were left untouched'
+            })
+            continue
+        }
+
+        $hasV6 = ($entry.PSObject.Properties.Name -contains 'OriginalIpv6Binding') -and ($null -ne $entry.OriginalIpv6Binding)
+        $toRestore.Add([pscustomobject]@{
+            CurrentAlias   = $name
+            InterfaceGuid  = $guid
+            OriginalName   = $origName
+            Description    = $origDesc
+            MatchKind      = 'OwnershipLedger'
+            WasStatic      = [bool]$entry.OriginalWasStatic
+            Ipv4Servers    = [string[]]$origServers
+            HasIpv6State   = $hasV6
+            Ipv6Binding    = if ($hasV6) { [bool]$entry.OriginalIpv6Binding } else { $null }
+            CurrentDns     = [string[]]$curDns
+            Source         = 'OwnershipLedger'
+            Classification = 'OwnedAndMatches'
+        })
+    }
+
+    $summary = 'ownership fallback: restore=' + $toRestore.Count + ', user_modified_preserved=' + $userModified.Count + ', needs_confirmation=' + $needsConfirm.Count
+    return [pscustomobject]@{
+        ToRestore             = [object[]]$toRestore.ToArray()
+        UserModified          = [object[]]$userModified.ToArray()
+        NeedsConfirmation     = [object[]]$needsConfirm.ToArray()
+        RestoredCount         = $toRestore.Count
+        UserModifiedCount     = $userModified.Count
+        NeedsConfirmationCount = $needsConfirm.Count
+        Summary               = $summary
+    }
 }
 
 # ==============================================================================
@@ -982,6 +1525,8 @@ function Invoke-GuardSystemProxyChange {
         [scriptblock]$WinInetNotifier = $null,
         [scriptblock]$CoreReadyProbe = $null,
         [scriptblock]$PolicyPersistHook = $null,
+        [scriptblock]$SnapshotWriteHook = $null,
+        [string]$OperationId = '',
         [int]$ProxyPortOverride = 0,
         [string]$ProxyOverrideText = ''
     )
@@ -989,6 +1534,48 @@ function Invoke-GuardSystemProxyChange {
     $backupDir = Join-Path $Root 'backup'
     New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
     $statePath = Join-Path $backupDir 'system-proxy-state.json'
+    $effectiveOpId = if ($OperationId) { $OperationId } else { 'proxy-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8)) }
+
+    $newProxyChangeResult = {
+        param([string]$Overall, [int]$Code, [string]$Sum, [string]$Hint)
+        [pscustomobject]@{
+            OverallStatus  = $Overall
+            ExitCode       = $Code
+            ProxyServer    = $proxyServer
+            ProxyPort      = $proxyPort
+            SysProxyType   = $targetSysProxyType
+            Scope          = $Scope
+            TargetSids     = [string[]]@($targets | ForEach-Object { $_.Sid })
+            UpdatedHives   = $winVerified
+            WinInetApplied = ($winStatus -in @('Written', 'AlreadyMatched'))
+            V2rayNUpdated  = ($v2Status -eq 'Written')
+            WinInet        = [pscustomobject]@{
+                Status         = $winStatus
+                TargetCount    = $targets.Count
+                VerifiedCount  = $winVerified
+                WrittenCount   = $winWritten
+                AlreadyCount   = $winAlready
+                FailedCount    = $winFailed
+                ReadbackEnable = $readbackEnable
+                ReadbackServer = $readbackServer
+                Details        = [string[]]$winDetails.ToArray()
+            }
+            V2rayN         = [pscustomobject]@{
+                Status               = $v2Status
+                ConfigPath           = $v2ConfigPath
+                ReadbackSysProxyType = $v2Readback
+                Detail               = $v2Detail
+            }
+            PolicyPersist  = [pscustomobject]@{
+                Status        = $polStatus
+                PolicyPath    = $polTarget
+                ReadbackValue = $polReadback
+                Detail        = $polDetail
+            }
+            Summary        = $Sum
+            NextStepHint   = $Hint
+        }
+    }
 
     $proxyPort = if ($ProxyPortOverride -gt 0) { $ProxyPortOverride }
                  elseif (Get-Command Get-GuardV2rayNLocalProxyPort -ErrorAction SilentlyContinue) { Get-GuardV2rayNLocalProxyPort -V2rayNRoot $V2rayNRoot }
@@ -1023,6 +1610,37 @@ function Invoke-GuardSystemProxyChange {
     $winDetails = New-Object System.Collections.Generic.List[string]
     $readbackEnable = $null
     $readbackServer = ''
+    $postSaveError = ''
+    $snapshotError = ''
+
+    # Placeholders so the result shape is complete when the WinINET stage fails closed
+    $targetSysProxyType = if ($Enable) { 1 } else { 0 }
+    $v2Status = 'NotApplicable'
+    $v2ConfigPath = if ($V2rayNRoot) { Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json' } else { '' }
+    $v2Readback = $null
+    $v2Detail = ''
+    $polStatus = 'NotApplicable'
+    $polTarget = if ($PolicyPath) { $PolicyPath } else { Join-Path $backupDir 'guard-policy.json' }
+    $polReadback = $null
+    $polDetail = ''
+
+    $sameSnapshot = {
+        param($A, $B)
+        foreach ($field in @('ProxyEnable', 'ProxyServer', 'ProxyOverride')) {
+            $aHas = ($null -ne $A) -and ($A.PSObject.Properties[$field]) -and ($null -ne $A.$field) -and [bool]$A.$field.Exists
+            $bHas = ($null -ne $B) -and ($B.PSObject.Properties[$field]) -and ($null -ne $B.$field) -and [bool]$B.$field.Exists
+            if ($aHas -ne $bHas) { return $false }
+            if ($aHas) {
+                $aVal = $A.$field.Value
+                $bVal = $B.$field.Value
+                if ($field -eq 'ProxyEnable') {
+                    if ([int]$aVal -ne [int]$bVal) { return $false }
+                }
+                elseif ([string]$aVal -cne [string]$bVal) { return $false }
+            }
+        }
+        return $true
+    }
 
     if (-not $shouldTouchWinInet) {
         $winStatus = 'Skipped'
@@ -1034,17 +1652,18 @@ function Invoke-GuardSystemProxyChange {
         $winDetails.Add('no target user WinINET registry key found for scope=' + $Scope)
     }
     else {
+        # Pre-mutation snapshot: capture Original ONCE per SID, mark every planned write InProgress,
+        # persist the state store, and read it back BEFORE any Set-ItemProperty touches a WinINET key.
+        $planBySid = @{}
+        $stateChanged = $false
         foreach ($t in $targets) {
             try {
                 if (-not (Test-Path -LiteralPath $t.RegPath)) {
                     throw ('registry key missing: ' + $t.RegPath)
                 }
-
                 $snapEnable = Get-GuardRegistryValueSnapshot -RegPath $t.RegPath -Name 'ProxyEnable'
                 $snapServer = Get-GuardRegistryValueSnapshot -RegPath $t.RegPath -Name 'ProxyServer'
                 $snapOver   = Get-GuardRegistryValueSnapshot -RegPath $t.RegPath -Name 'ProxyOverride'
-
-                # Capture pristine original user proxy baseline ONCE per SID before any AI-Net-Guard write
                 if (-not $stateStore.ContainsKey($t.Sid)) {
                     $stateStore[$t.Sid] = [pscustomobject]@{
                         Sid            = $t.Sid
@@ -1058,7 +1677,89 @@ function Invoke-GuardSystemProxyChange {
                         ModifiedFields = [string[]]@()
                         LastWritten    = [pscustomobject]@{}
                     }
+                    $stateChanged = $true
                 }
+                if ($Enable) {
+                    $needsWrite = -not (($snapEnable.Exists -and ([int]$snapEnable.Value -eq 1)) -and
+                                        ($snapServer.Exists -and ([string]$snapServer.Value -eq $proxyServer)) -and
+                                        ($snapOver.Exists -and ([string]$snapOver.Value -eq $proxyOverride)))
+                }
+                else {
+                    $needsWrite = -not (($snapEnable.Exists -and ([int]$snapEnable.Value -eq 0)) -or (-not $snapEnable.Exists))
+                }
+                if ($needsWrite) {
+                    $uRecPre = $stateStore[$t.Sid]
+                    $uRecPre | Add-Member -NotePropertyName 'WriteState' -NotePropertyValue 'InProgress' -Force
+                    $uRecPre | Add-Member -NotePropertyName 'OperationId' -NotePropertyValue $effectiveOpId -Force
+                    $uRecPre | Add-Member -NotePropertyName 'PlannedEnable' -NotePropertyValue ([bool]$Enable) -Force
+                    $uRecPre | Add-Member -NotePropertyName 'PlannedServer' -NotePropertyValue $proxyServer -Force
+                    $uRecPre | Add-Member -NotePropertyName 'StartedAt' -NotePropertyValue ((Get-Date).ToString('o')) -Force
+                    $stateChanged = $true
+                }
+                $planBySid[$t.Sid] = [pscustomobject]@{ NeedsWrite = [bool]$needsWrite }
+            }
+            catch {
+                $winFailed++
+                $winDetails.Add($t.Sid + ': ' + $_.Exception.Message)
+            }
+        }
+        if ($winFailed -gt 0) {
+            $winStatus = 'Failed'
+            $winDetails.Add('WinINET registry was NOT modified (fail-closed: target pre-check failed)')
+            return (& $newProxyChangeResult -Overall 'Failed' -Code 1 -Sum ('Windows system proxy update failed before any registry write (' + ($winDetails -join '; ') + ').') -Hint 'Verify the WinINET registry keys and retry.')
+        }
+        if ($stateChanged) {
+            try {
+                if ($null -ne $SnapshotWriteHook) { & $SnapshotWriteHook $statePath $stateStore }
+                else { Write-GuardProxyStateStore -StatePath $statePath -UserMap $stateStore }
+            }
+            catch {
+                $snapshotError = 'pre-change proxy snapshot could not be persisted: ' + $_.Exception.Message
+            }
+        }
+        if (-not $snapshotError) {
+            try {
+                $readbackStore = Read-GuardProxyStateStore -StatePath $statePath
+                foreach ($t in $targets) {
+                    if (-not $planBySid[$t.Sid].NeedsWrite) { continue }
+                    if (-not $readbackStore.ContainsKey($t.Sid)) {
+                        $snapshotError = 'pre-change proxy snapshot readback is missing SID ' + $t.Sid
+                        break
+                    }
+                    $rbRec = $readbackStore[$t.Sid]
+                    $rbOriginal = if ($rbRec.PSObject.Properties['Original']) { $rbRec.Original } else { $null }
+                    $rbState = if ($rbRec.PSObject.Properties['WriteState']) { [string]$rbRec.WriteState } else { '' }
+                    if ($rbState -ne 'InProgress') {
+                        $snapshotError = 'pre-change proxy snapshot readback for SID ' + $t.Sid + ' is not marked InProgress'
+                        break
+                    }
+                    if (-not (& $sameSnapshot $rbOriginal $stateStore[$t.Sid].Original)) {
+                        $snapshotError = 'pre-change proxy snapshot readback for SID ' + $t.Sid + ' does not match the captured Original proxy values'
+                        break
+                    }
+                }
+            }
+            catch {
+                $snapshotError = 'pre-change proxy snapshot readback failed: ' + $_.Exception.Message
+            }
+        }
+        if ($snapshotError) {
+            # FAIL CLOSED: the rollback snapshot is not durable on disk, so no WinINET key may change.
+            $winStatus = 'Failed'
+            $winFailed = [Math]::Max(1, @($planBySid.Values | Where-Object { $_.NeedsWrite }).Count)
+            $winDetails.Add($snapshotError)
+            $winDetails.Add('WinINET registry was NOT modified (fail-closed)')
+            return (& $newProxyChangeResult -Overall 'Failed' -Code 1 -Sum ('Windows system proxy update aborted before any registry write: ' + $snapshotError) -Hint 'Check write access to backup\system-proxy-state.json, then retry.')
+        }
+
+        foreach ($t in $targets) {
+            try {
+                if (-not (Test-Path -LiteralPath $t.RegPath)) {
+                    throw ('registry key missing: ' + $t.RegPath)
+                }
+
+                # Original snapshot and InProgress marker were persisted in the pre-mutation pass above
+                $plan = $planBySid[$t.Sid]
                 $uRec = $stateStore[$t.Sid]
                 $modSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
                 foreach ($mf in @($uRec.ModifiedFields)) { if ($mf) { [void]$modSet.Add([string]$mf) } }
@@ -1068,10 +1769,7 @@ function Invoke-GuardSystemProxyChange {
                 }
 
                 if ($Enable) {
-                    $alreadySame = ($snapEnable.Exists -and ([int]$snapEnable.Value -eq 1)) -and
-                                   ($snapServer.Exists -and ([string]$snapServer.Value -eq $proxyServer)) -and
-                                   ($snapOver.Exists -and ([string]$snapOver.Value -eq $proxyOverride))
-                    if (-not $alreadySame) {
+                    if ($plan.NeedsWrite) {
                         Set-ItemProperty -LiteralPath $t.RegPath -Name 'ProxyEnable' -Value 1 -Type DWord -ErrorAction Stop
                         Set-ItemProperty -LiteralPath $t.RegPath -Name 'ProxyServer' -Value $proxyServer -Type String -ErrorAction Stop
                         Set-ItemProperty -LiteralPath $t.RegPath -Name 'ProxyOverride' -Value $proxyOverride -Type String -ErrorAction Stop
@@ -1095,12 +1793,11 @@ function Invoke-GuardSystemProxyChange {
                         (-not $rbO.Exists) -or ([string]$rbO.Value -ne $proxyOverride)) {
                         throw ('WinINET readback mismatch for ' + $t.Sid + ' (Enable=' + $rbE.Value + ', Server=' + $rbS.Value + ')')
                     }
-                    if ($alreadySame) { $winAlready++ } else { $winWritten++ }
+                    if ($plan.NeedsWrite) { $winWritten++ } else { $winAlready++ }
                     $winVerified++
                 }
                 else {
-                    $alreadyOff = ($snapEnable.Exists -and ([int]$snapEnable.Value -eq 0)) -or (-not $snapEnable.Exists)
-                    if (-not $alreadyOff) {
+                    if ($plan.NeedsWrite) {
                         Set-ItemProperty -LiteralPath $t.RegPath -Name 'ProxyEnable' -Value 0 -Type DWord -ErrorAction Stop
                         [void]$modSet.Add('ProxyEnable')
                         $lwMap['ProxyEnable'] = 0
@@ -1113,7 +1810,7 @@ function Invoke-GuardSystemProxyChange {
                     if ($rbE.Exists -and ([int]$rbE.Value -ne 0)) {
                         throw ('WinINET readback mismatch for ' + $t.Sid + ' (expected ProxyEnable=0, got ' + $rbE.Value + ')')
                     }
-                    if ($alreadyOff) { $winAlready++ } else { $winWritten++ }
+                    if ($plan.NeedsWrite) { $winWritten++ } else { $winAlready++ }
                     $winVerified++
                 }
 
@@ -1121,17 +1818,30 @@ function Invoke-GuardSystemProxyChange {
                 $modSet.CopyTo($modArr)
                 $uRec | Add-Member -NotePropertyName 'ModifiedFields' -NotePropertyValue ([string[]]$modArr) -Force
                 $uRec | Add-Member -NotePropertyName 'LastWritten' -NotePropertyValue ([pscustomobject]$lwMap) -Force
+                if ($plan.NeedsWrite) {
+                    $uRec | Add-Member -NotePropertyName 'WriteState' -NotePropertyValue 'Committed' -Force
+                    $uRec | Add-Member -NotePropertyName 'CompletedAt' -NotePropertyValue ((Get-Date).ToString('o')) -Force
+                    $stateChanged = $true
+                }
                 $stateStore[$t.Sid] = $uRec
             }
             catch {
                 $winFailed++
                 $winDetails.Add($t.Sid + ': ' + $_.Exception.Message)
+                try { $stateStore[$t.Sid] | Add-Member -NotePropertyName 'WriteState' -NotePropertyValue 'Failed' -Force } catch { }
+                $stateChanged = $true
             }
         }
 
-        if ($winWritten -gt 0 -or $winVerified -gt 0) {
-            try { Write-GuardProxyStateStore -StatePath $statePath -UserMap $stateStore } catch {
-                $winDetails.Add('proxy snapshot save warning: ' + $_.Exception.Message)
+        if ($stateChanged) {
+            try {
+                if ($null -ne $SnapshotWriteHook) { & $SnapshotWriteHook $statePath $stateStore }
+                else { Write-GuardProxyStateStore -StatePath $statePath -UserMap $stateStore }
+            }
+            catch {
+                # WinINET may already be changed; an unpersisted state file must never be a silent warning.
+                $postSaveError = 'proxy snapshot state could not be saved after the WinINET write: ' + $_.Exception.Message
+                $winDetails.Add($postSaveError)
             }
         }
         if ($winWritten -gt 0) {
@@ -1156,11 +1866,6 @@ function Invoke-GuardSystemProxyChange {
     }
 
     # v2rayN guiNConfig.json update + readback
-    $targetSysProxyType = if ($Enable) { 1 } else { 0 }
-    $v2Status = 'NotApplicable'
-    $v2ConfigPath = if ($V2rayNRoot) { Join-Path $V2rayNRoot 'guiConfigs\guiNConfig.json' } else { '' }
-    $v2Readback = $null
-    $v2Detail = ''
     if ($v2ConfigPath -and (Test-Path -LiteralPath $v2ConfigPath)) {
         try {
             $rawV2 = [System.IO.File]::ReadAllText($v2ConfigPath, [System.Text.Encoding]::UTF8)
@@ -1189,10 +1894,6 @@ function Invoke-GuardSystemProxyChange {
     }
 
     # Policy persistence (AutoSystemProxy) + readback
-    $polStatus = 'NotApplicable'
-    $polTarget = if ($PolicyPath) { $PolicyPath } else { Join-Path $backupDir 'guard-policy.json' }
-    $polReadback = $null
-    $polDetail = ''
     if ($UpdatePolicyFlag) {
         if ($null -ne $PolicyPersistHook) {
             try {
@@ -1273,10 +1974,11 @@ function Invoke-GuardSystemProxyChange {
         $summary = 'Windows system proxy update failed (' + ($winDetails -join '; ') + ').'
         $nextHint = 'Verify registry permissions and retry.'
     }
-    elseif ($polStatus -eq 'Failed' -or $v2Status -eq 'Failed') {
+    elseif ($postSaveError -or $polStatus -eq 'Failed' -or $v2Status -eq 'Failed') {
         $overall = 'Partial'
         $exitCode = 7
         $failParts = @()
+        if ($postSaveError) { $failParts += ('the proxy rollback snapshot was not persisted after the WinINET write (' + $postSaveError + ')') }
         if ($polStatus -eq 'Failed') { $failParts += ('AutoSystemProxy policy preference was not saved (' + $polDetail + ')') }
         if ($v2Status -eq 'Failed') { $failParts += ('v2rayN guiNConfig.json was not updated (' + $v2Detail + ')') }
         $summary = 'Windows system proxy switched, but ' + ($failParts -join '; ') + '. Next startup or policy sync may revert to the previous setting.'
@@ -1296,42 +1998,32 @@ function Invoke-GuardSystemProxyChange {
         }
     }
 
+    return (& $newProxyChangeResult -Overall $overall -Code $exitCode -Sum $summary -Hint $nextHint)
+}
+
+function Get-GuardInterruptedProxyState {
+    param([Parameter(Mandatory = $true)][string]$BackupDir)
+    $statePath = Join-Path $BackupDir 'system-proxy-state.json'
+    $sids = New-Object System.Collections.Generic.List[string]
+    $entries = New-Object System.Collections.Generic.List[object]
+    if (Test-Path -LiteralPath $statePath) {
+        $store = Read-GuardProxyStateStore -StatePath $statePath
+        foreach ($sid in @($store.Keys | Sort-Object)) {
+            $uRec = $store[$sid]
+            $ws = if ($uRec -and $uRec.PSObject.Properties['WriteState']) { [string]$uRec.WriteState } else { '' }
+            if ($ws -eq 'InProgress') {
+                $sids.Add([string]$sid)
+                $entries.Add($uRec)
+            }
+        }
+    }
+    $summary = if ($sids.Count -gt 0) { 'Interrupted system proxy write for SID(s): ' + ($sids -join ', ') } else { 'No interrupted system proxy write' }
     return [pscustomobject]@{
-        OverallStatus  = $overall
-        ExitCode       = $exitCode
-        ProxyServer    = $proxyServer
-        ProxyPort      = $proxyPort
-        SysProxyType   = $targetSysProxyType
-        Scope          = $Scope
-        TargetSids     = [string[]]@($targets | ForEach-Object { $_.Sid })
-        UpdatedHives   = $winVerified
-        WinInetApplied = ($winStatus -in @('Written', 'AlreadyMatched'))
-        V2rayNUpdated  = ($v2Status -eq 'Written')
-        WinInet        = [pscustomobject]@{
-            Status         = $winStatus
-            TargetCount    = $targets.Count
-            VerifiedCount  = $winVerified
-            WrittenCount   = $winWritten
-            AlreadyCount   = $winAlready
-            FailedCount    = $winFailed
-            ReadbackEnable = $readbackEnable
-            ReadbackServer = $readbackServer
-            Details        = [string[]]$winDetails.ToArray()
-        }
-        V2rayN         = [pscustomobject]@{
-            Status               = $v2Status
-            ConfigPath           = $v2ConfigPath
-            ReadbackSysProxyType = $v2Readback
-            Detail               = $v2Detail
-        }
-        PolicyPersist  = [pscustomobject]@{
-            Status        = $polStatus
-            PolicyPath    = $polTarget
-            ReadbackValue = $polReadback
-            Detail        = $polDetail
-        }
-        Summary        = $summary
-        NextStepHint   = $nextHint
+        HasInterrupted  = ($sids.Count -gt 0)
+        InterruptedSids = [string[]]$sids.ToArray()
+        Entries         = [object[]]$entries.ToArray()
+        StatePath       = $statePath
+        Summary         = $summary
     }
 }
 
@@ -1389,6 +2081,7 @@ function Restore-GuardSystemProxyState {
     }
 
     $stateStore = Read-GuardProxyStateStore -StatePath $statePath
+    $touchedInterrupted = $false
     foreach ($sid in @($stateStore.Keys | Sort-Object)) {
         $uRec = $stateStore[$sid]
         $regPath = if ($null -ne $RegistryRootMap -and $RegistryRootMap.ContainsKey($sid)) { [string]$RegistryRootMap[$sid] } else { [string]$uRec.RegPath }
@@ -1397,14 +2090,28 @@ function Restore-GuardSystemProxyState {
             continue
         }
 
-        foreach ($field in @($uRec.ModifiedFields)) {
+        # A crash between the pre-write snapshot and the post-write save leaves the record InProgress:
+        # the write may or may not have landed, so every planned field is restored from Original.
+        $writeState = if ($uRec.PSObject.Properties['WriteState']) { [string]$uRec.WriteState } else { '' }
+        $interrupted = ($writeState -in @('InProgress', 'Failed'))
+        $fields = @(@($uRec.ModifiedFields) | Where-Object { $_ })
+        if ($interrupted) {
+            $plannedEnable = [bool]($uRec.PSObject.Properties['PlannedEnable'] -and $uRec.PlannedEnable)
+            $plannedFields = if ($plannedEnable) { @('ProxyEnable', 'ProxyServer', 'ProxyOverride') } else { @('ProxyEnable') }
+            $fields = @(@($fields) + $plannedFields | Select-Object -Unique)
+            $touchedInterrupted = $true
+        }
+        $forceFieldRestore = [bool]$ForceRestore -or $interrupted
+        $sidErrors = 0
+
+        foreach ($field in $fields) {
             if (-not $field) { continue }
             try {
                 $curSnap = Get-GuardRegistryValueSnapshot -RegPath $regPath -Name $field
                 $hadLast = $uRec.LastWritten -and ($uRec.LastWritten.PSObject.Properties.Name -contains $field)
                 $lastVal = if ($hadLast) { $uRec.LastWritten.$field } else { $null }
 
-                if ((-not $ForceRestore) -and $hadLast) {
+                if ((-not $forceFieldRestore) -and $hadLast) {
                     $curMatchesLast = $false
                     if ($curSnap.Exists) {
                         if ($field -eq 'ProxyEnable') { $curMatchesLast = ([int]$curSnap.Value -eq [int]$lastVal) }
@@ -1438,8 +2145,13 @@ function Restore-GuardSystemProxyState {
                 }
             }
             catch {
+                $sidErrors++
                 $errors.Add($sid + '.' + $field + ': ' + $_.Exception.Message)
             }
+        }
+        if ($interrupted) {
+            $nextState = if ($sidErrors -eq 0) { 'Restored' } else { 'Failed' }
+            $uRec | Add-Member -NotePropertyName 'WriteState' -NotePropertyValue $nextState -Force
         }
     }
 
@@ -1448,6 +2160,11 @@ function Restore-GuardSystemProxyState {
             if ($null -ne $WinInetNotifier) { & $WinInetNotifier }
             elseif (Get-Command Invoke-GuardWinInetNotify -ErrorAction SilentlyContinue) { Invoke-GuardWinInetNotify }
         } catch { }
+    }
+
+    if ($touchedInterrupted) {
+        try { Write-GuardProxyStateStore -StatePath $statePath -UserMap $stateStore }
+        catch { $errors.Add('saving proxy state after interrupted-write recovery failed: ' + $_.Exception.Message) }
     }
 
     return [pscustomobject]@{
@@ -1667,12 +2384,36 @@ function Invoke-GuardDeploymentVerify {
         }
     }
 
+    $canCommit = ($policyStatus -eq 'Pass') -and ($basicStatus -ne 'Fail') -and ($egressStatus -ne 'Fail')
+    $failureReasons = New-Object System.Collections.Generic.List[string]
+    if ($policyStatus -ne 'Pass') {
+        if ($policyFails.Count -gt 0) { foreach ($pf in $policyFails) { $failureReasons.Add('policy readback: ' + $pf) } }
+        else { $failureReasons.Add('policy readback: ' + $policyStatus) }
+    }
+    if ($basicStatus -eq 'Fail') { $failureReasons.Add('basic connectivity: ' + $basicDetail) }
+    if ($egressStatus -eq 'Fail') { $failureReasons.Add('proxy egress: ' + $egressDetail) }
+
     return [pscustomobject]@{
         PolicyReadback    = [pscustomobject]@{ Status = $policyStatus; Fails = [string[]]$policyFails.ToArray(); TunUp = $tunUp }
         BasicConnectivity = [pscustomobject]@{ Status = $basicStatus; Detail = $basicDetail }
         ProxyEgress       = [pscustomobject]@{ Status = $egressStatus; ObservedIp = $observedIp; Detail = $egressDetail }
-        CanCommit         = ($policyStatus -eq 'Pass') -and ($basicStatus -ne 'Fail') -and ($egressStatus -ne 'Fail')
+        CanCommit         = $canCommit
+        FailureReasons    = [string[]]$failureReasons.ToArray()
+        Summary           = ('policy=' + $policyStatus + '; basic=' + $basicStatus + '; egress=' + $egressStatus + '; canCommit=' + $canCommit)
     }
+}
+
+function Write-GuardDeploymentVerifyReport {
+    param([Parameter(Mandatory = $true)][object]$VerifyResult)
+    if ($null -eq $VerifyResult) { throw 'VerifyResult is null' }
+    $colorOf = {
+        param([string]$Status)
+        if ($Status -eq 'Pass') { 'Green' } elseif ($Status -eq 'Fail') { 'Red' } else { 'Yellow' }
+    }
+    Write-Host ('  [1] Policy readback    : ' + $VerifyResult.PolicyReadback.Status) -ForegroundColor (& $colorOf ([string]$VerifyResult.PolicyReadback.Status))
+    foreach ($pf in @($VerifyResult.PolicyReadback.Fails)) { Write-Host ('        - ' + $pf) -ForegroundColor Red }
+    Write-Host ('  [2] Basic connectivity : ' + $VerifyResult.BasicConnectivity.Status + ' (' + $VerifyResult.BasicConnectivity.Detail + ')') -ForegroundColor (& $colorOf ([string]$VerifyResult.BasicConnectivity.Status))
+    Write-Host ('  [3] Proxy egress       : ' + $VerifyResult.ProxyEgress.Status + ' (' + $VerifyResult.ProxyEgress.Detail + ')') -ForegroundColor (& $colorOf ([string]$VerifyResult.ProxyEgress.Status))
 }
 
 function Invoke-GuardCommitFlow {

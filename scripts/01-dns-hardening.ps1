@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.2 - step 1: DNS, IPv6/IPv4-precedence, SMHNR, and NTP hardening.
+    AI-Net-Guard v5.10.3 - step 1: DNS, IPv6/IPv4-precedence, SMHNR, and NTP hardening.
 
 .DESCRIPTION
     Prepares Windows networking for the v5.1 static guard:
@@ -224,7 +224,7 @@ $browserPolicyBackup = New-GuardBrowserPolicyBackupEntries -Root $Root
 $chromePrivacyBackup = New-GuardChromePrivacyBackupEntries -Root $Root
 
 $backup = [pscustomobject]@{
-    Version                    = '5.10.2'
+    Version                    = '5.10.3'
     BatchId                    = $batchIdForDns
     SchemaVersion              = Get-GuardBrowserPolicySchemaVersion
     Created                    = (Get-Date).ToString('o')
@@ -278,6 +278,34 @@ $physical = @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue |
         $_.Name -notmatch '(?i)Loopback|\*' -and
         $_.Status -ne 'Not Present'
     })
+
+# Ownership is recorded from the pre-change backup BEFORE any adapter write; it is never inferred from the DNS address.
+$ownershipEntries = @()
+foreach ($a in $physical) {
+    if (-not $a.InterfaceGuid) { continue }
+    $orig = @($dnsBackup | Where-Object { $_.InterfaceGuid -and (ConvertTo-GuardNormalizedGuid -Guid ([string]$_.InterfaceGuid)) -eq (ConvertTo-GuardNormalizedGuid -Guid ([string]$a.InterfaceGuid)) }) | Select-Object -First 1
+    if (-not $orig) { continue }
+    $entry = @{
+        InterfaceGuid       = [string]$a.InterfaceGuid
+        OriginalName        = [string]$orig.Name
+        Description         = [string]$orig.Description
+        OriginalWasStatic   = [bool]$orig.WasStatic
+        OriginalIpv4Servers = [string[]]@($orig.Ipv4Servers | Where-Object { $_ })
+        LastWrittenDns      = [string[]]@($DnsServer)
+        LastWrittenByGuard  = $true
+    }
+    if ($null -ne $orig.Ipv6Binding) { $entry.OriginalIpv6Binding = [bool]$orig.Ipv6Binding }
+    if (-not $SkipIpv6Disable) { $entry.LastWrittenIpv6 = $false }
+    $ownershipEntries += $entry
+}
+try {
+    if ($ownershipEntries.Count -gt 0) {
+        [void](Save-GuardAdapterOwnershipLedger -BackupDir $BackupDir -Entries $ownershipEntries -BatchId $batchIdForDns -OperationId ('dns-hardening-' + $stamp))
+    }
+}
+catch {
+    Write-Host ('    adapter ownership ledger warning: ' + $_.Exception.Message) -ForegroundColor Yellow
+}
 
 foreach ($a in $physical) {
     try {

@@ -215,11 +215,12 @@ Once deployed, daily usage requires no manual intervention. For CLI status check
 ```powershell
 # Non-elevated read-only checks (no UAC prompt)
 cd C:\AI-Net-Guard
-.\scripts\07-mode.ps1 -Status                # Status dashboard: baseline integrity, TUN, core, DNS shield, ACL
+.\scripts\07-mode.ps1 -Status                # Status dashboard: baseline integrity, interrupted op, pending adapters, TUN, ACL
 .\scripts\10-sync-node-rule.ps1 -WhatIfOnly  # Preview parsed node IP/ports from v2rayN config.json
 
 # Elevated administration (Run as Administrator)
 .\scripts\07-mode.ps1                        # Immediate health check & auto-sync (runs on demand and exits)
+.\scripts\07-mode.ps1 -ReplayPendingAdapters # Replay pending GUID-matched DNS/IPv6 restores after reconnecting USB adapters
 .\scripts\verify-leak-test.ps1               # End-to-end leak & connectivity acceptance (exit codes: 0 pass / 1 fail / 2 inconclusive / 3 connectivity failed)
 .\scripts\12-regression.ps1                  # Full automated regression suite (incl. 10s pktmon capture)
 .\scripts\13-harden-acl.ps1 -SyncWorkspace   # Sync scripts\, policy-schema.json & Emergency-Rescue.bat to production dir & re-lock ACLs
@@ -236,7 +237,7 @@ To exempt specific third-party firewall rules from rogue-allow quarantine, list 
 | :--- | :---: | :--- |
 | `scripts/` | Yes | Sole source of shipped scripts & [`policy-schema.json`](scripts/policy-schema.json); `gui/build.ps1` packs every file |
 | `gui/` | Yes | Native C# WPF configurator (`net48`) and build gate |
-| `tests/` | Yes | Build-time and CI dual-engine regression gates (incl. [`test-recovery-reliability.ps1`](tests/test-recovery-reliability.ps1) R01–R12), excluded from `payload.zip` |
+| `tests/` | Yes | Build-time and CI dual-engine regression gates (incl. [`test-recovery-reliability.ps1`](tests/test-recovery-reliability.ps1) R01–R16, R18–R21), excluded from `payload.zip` |
 | `docs/` | Yes | Design postmortems, [`REPO-LAYOUT.md`](docs/REPO-LAYOUT.md), and [`docs/releases/`](docs/releases) |
 | `dist/` `backup/` `logs/` `scratch/` | No | Build artifacts, runtime backups, live logs, and local scratch files |
 
@@ -267,7 +268,7 @@ To exempt specific third-party firewall rules from rogue-allow quarantine, list 
 | [`scripts/17-autorepair-task.ps1`](scripts/17-autorepair-task.ps1) | Auto-repair task manager (`-Status` / `-Install` / `-Install -SelfTest` / `-Remove`) |
 | [`scripts/18-route-stun-guard.ps1`](scripts/18-route-stun-guard.ps1) | Routing-layer STUN/TURN block (`3478,3479,5349,5350,19302-19309 -> block`) with `guiNDB.db` backup, SHA-256 & WAL guard |
 | [`scripts/19-emergency-rescue.ps1`](scripts/19-emergency-rescue.ps1) | Three-tier rescue engine (`Quick` / `Uninstall` / `SystemReset`) preserving inbound policy & backups with separated verification |
-| [`scripts/lib-guard-recovery.ps1`](scripts/lib-guard-recovery.ps1) | Shared recovery library: 4-state baseline integrity, GUID adapter planning, scoped WinINET proxy snapshots/readback, safe commit & rescue engine |
+| [`scripts/lib-guard-recovery.ps1`](scripts/lib-guard-recovery.ps1) | Shared recovery library: 4-state baseline integrity, GUID adapter planning & ownership ledger, pre-mutation proxy snapshots, incremental operation journal, unified verify, safe commit & rescue engine |
 | [`scripts/lib-stun-guard.ps1`](scripts/lib-stun-guard.ps1) | Single definition of the 12-port STUN/TURN set and rule-shadowing analysis (shared by 7 scripts) |
 | [`scripts/policy-schema.json`](scripts/policy-schema.json) | Single source of truth for all 17 policies and exit-code contracts |
 | [`scripts/verify-leak-test.ps1`](scripts/verify-leak-test.ps1) | End-to-end leak & connectivity acceptance (`0` pass / `1` fail / `2` inconclusive / `3` leak checks pass, connectivity failed) |

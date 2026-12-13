@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.10.2 - rollback & baseline restore (100% thorough uninstaller)
+# AI-Net-Guard v5.10.3 - rollback & baseline restore (100% thorough uninstaller)
 [CmdletBinding()]
 param(
     [string]$Root = 'C:\AI-Net-Guard',
@@ -24,7 +24,7 @@ function Log ($msg) {
 }
 
 $DohServer = '223.5.5.5'
-Log ('AI-Net-Guard v5.10.2 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
+Log ('AI-Net-Guard v5.10.3 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
 Log ('user: ' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
 
 # ------------------------------------------------------------------ admin check
@@ -386,19 +386,47 @@ elseif ($ForceAllowOutbound) {
     }
 }
 else {
-    Log 'WARNING: no DNS baseline recorded; resetting only guard-locked adapters (223.5.5.5/223.6.6.6/1.1.1.1) to DHCP to preserve custom static DNS'
-    $guardDnsIps = @('223.5.5.5', '223.6.6.6', '1.1.1.1')
-    foreach ($a in ($liveAdaptersAll | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch '(?i)Wintun|sing-tun|Mihomo|Loopback' })) {
+    Log 'WARNING: no DNS baseline recorded; restoring only adapters with proven AI-Net-Guard ownership (adapter-ownership.json) to preserve custom static DNS'
+    $curDnsMap = @{}
+    foreach ($a in $liveAdaptersAll) {
+        if (-not $a.InterfaceGuid) { continue }
         try {
-            $curDns = @((Get-DnsClientServerAddress -InterfaceAlias $a.Name -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses | Where-Object { $_ })
-            if ($curDns.Count -gt 0 -and (@($curDns | Where-Object { $guardDnsIps -notcontains $_ }).Count -eq 0)) {
-                Set-DnsClientServerAddress -InterfaceAlias $a.Name -ResetServerAddresses -ErrorAction Stop
-                Log ('DNS reset (guard-locked -> DHCP): ' + $a.Name)
+            $curDnsMap[[string]$a.InterfaceGuid] = @((Get-DnsClientServerAddress -InterfaceAlias $a.Name -AddressFamily IPv4 -ErrorAction Stop).ServerAddresses)
+        }
+        catch { }
+    }
+    try {
+        $ownPlan = Resolve-GuardOwnershipFallbackPlan -BackupDir $BackupDir -CurrentAdapters $liveAdaptersAll -CurrentDnsMap $curDnsMap
+        foreach ($item in $ownPlan.ToRestore) {
+            try {
+                if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
+                    Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction Stop
+                    Log ('DNS restored to original static servers (ownership ledger): ' + $item.CurrentAlias)
+                }
+                else {
+                    Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ResetServerAddresses -ErrorAction Stop
+                    Log ('DNS restored to DHCP (ownership ledger): ' + $item.CurrentAlias)
+                }
+                if ($item.HasIpv6State) {
+                    if ($item.Ipv6Binding) { Enable-NetAdapterBinding -Name $item.CurrentAlias -ComponentID 'ms_tcpip6' -ErrorAction Stop }
+                    else { Disable-NetAdapterBinding -Name $item.CurrentAlias -ComponentID 'ms_tcpip6' -ErrorAction Stop }
+                }
+            }
+            catch {
+                $rollbackErrors.Add('DNS restore failed on ' + $item.CurrentAlias + ': ' + $_.Exception.Message)
+                Log ('ERROR restoring DNS on ' + $item.CurrentAlias + ': ' + $_.Exception.Message)
             }
         }
-        catch {
-            $rollbackErrors.Add('DNS restore failed on ' + $a.Name + ': ' + $_.Exception.Message)
+        foreach ($item in (@($ownPlan.UserModified) + @($ownPlan.NeedsConfirmation))) {
+            $ownMsg = 'adapter "' + $item.CurrentAlias + '" DNS left untouched (' + $item.Classification + '): ' + $item.Reason
+            $pendingActions.Add($ownMsg)
+            Log ('PENDING_ACTION: ' + $ownMsg)
         }
+        Log ('ownership fallback summary: ' + $ownPlan.Summary)
+    }
+    catch {
+        $rollbackErrors.Add('ownership-based DNS restore failed: ' + $_.Exception.Message)
+        Log ('ERROR ownership-based DNS restore: ' + $_.Exception.Message)
     }
 }
 
@@ -661,8 +689,12 @@ if (Test-Path -LiteralPath $pf) {
 
 # Remove dynamic metadata files only when rollback succeeded cleanly (#06)
 if ($rollbackErrors.Count -eq 0) {
-    foreach ($metaFile in @('mode-state.json', 'node-sync.meta', 'node-routes.meta', 'event-coalesce.meta', 'candidate-nodes.json', 'pinned-nodes.json', 'foreign-block.meta', 'cn-rule.sig', 'cn-file.meta', 'auto-disabled-outbound-allow.json', 'hotplug-ipv6.json', 'b1-guard.meta', 'guard-policy.last-good.json', 'protected-lock.flag', 'v54-migrated.flag', 'system-proxy-state.json', 'pre-apply-last.json', 'pre-apply-prev.json', 'last-apply-steps.json', 'commit-stage.json')) {
+    foreach ($metaFile in @('mode-state.json', 'node-sync.meta', 'node-routes.meta', 'event-coalesce.meta', 'candidate-nodes.json', 'pinned-nodes.json', 'foreign-block.meta', 'cn-rule.sig', 'cn-file.meta', 'auto-disabled-outbound-allow.json', 'hotplug-ipv6.json', 'b1-guard.meta', 'guard-policy.last-good.json', 'protected-lock.flag', 'v54-migrated.flag', 'system-proxy-state.json', 'pre-apply-last.json', 'pre-apply-prev.json', 'last-apply-steps.json', 'last-apply-steps.interrupted.json', 'adapter-ownership.json', 'commit-stage.json')) {
         $mf = Join-Path $BackupDir $metaFile
+        if ($metaFile -eq 'adapter-ownership.json' -and $adapterSummary.DisconnectedPending -gt 0) {
+            Log 'preserving adapter-ownership.json because disconnected adapter(s) are still pending restore'
+            continue
+        }
         if (Test-Path -LiteralPath $mf) {
             Remove-Item -LiteralPath $mf -Force -ErrorAction SilentlyContinue
             Log ('cleaned up metadata: ' + $metaFile)
@@ -766,7 +798,7 @@ else {
 try {
     $rbSummaryPath = Join-Path $LogDir ('rollback-result-' + $stamp + '.json')
     $rbSummaryObj = [pscustomobject]@{
-        Version        = '5.10.2'
+        Version        = '5.10.3'
         CompletedAt    = (Get-Date).ToString('o')
         ExitCode       = $rbExit
         BaselineStatus = $baselineState.Status

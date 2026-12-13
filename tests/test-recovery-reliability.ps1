@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.10.2 recovery reliability acceptance suite (R01-R12).
+# AI-Net-Guard v5.10.3 recovery reliability acceptance suite (R01-R16, R18-R21).
 # Pure ASCII script. Runs without Administrator privileges in isolated temp/HKCU sandboxes.
 # Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
@@ -28,7 +28,7 @@ function Assert-True {
     }
 }
 
-Write-Host '=== AI-Net-Guard v5.10.2 Recovery Reliability Acceptance Suite (R01-R12) ===' -ForegroundColor Cyan
+Write-Host '=== AI-Net-Guard v5.10.3 Recovery Reliability Acceptance Suite (R01-R16, R18-R21) ===' -ForegroundColor Cyan
 
 $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('ai-guard-rel-' + $PID + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8)))
 $sbRegRoot = 'HKCU:\Software\AI-Net-Guard-ProxyTest-' + $PID + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -350,8 +350,8 @@ try {
         -InstallTasksHook { throw 'InstallTasksHook must not be called when ZeroResidentMonitor=false' } `
         -CancelRollbackHook { } -VerifyRollbackRemovedHook { return $true }
     $r10CommittedRaw = if (Test-Path -LiteralPath (Join-Path $r10Root 'logs\committed.txt')) { [System.IO.File]::ReadAllText((Join-Path $r10Root 'logs\committed.txt'), [System.Text.Encoding]::UTF8) } else { '' }
-    Assert-True ($r10Res.Success -and $r10Res.ExitCode -eq 0 -and (-not $r10Res.TasksRequired) -and $r10Res.TasksStatus -eq 'SkippedByPolicy' -and $r10Res.RollbackCancelled -and ($r10CommittedRaw -match 'version: 5\.10\.2')) `
-        'R10: ZeroResidentMonitor=false skips task install cleanly, cancels rollback, and writes v5.10.2 committed.txt'
+    Assert-True ($r10Res.Success -and $r10Res.ExitCode -eq 0 -and (-not $r10Res.TasksRequired) -and $r10Res.TasksStatus -eq 'SkippedByPolicy' -and $r10Res.RollbackCancelled -and ($r10CommittedRaw -match 'version: 5\.10\.3')) `
+        'R10: ZeroResidentMonitor=false skips task install cleanly, cancels rollback, and writes v5.10.3 committed.txt'
 
     # ==================================================================
     # R11: Domestic reachable, proxy egress unverified -> BasicConnectivity=Pass, ProxyEgress=Unconfirmed
@@ -374,8 +374,8 @@ try {
     # R12: Single-source policy-schema.json, docs, versions, exit codes 0-3, rollback timer parity
     # ==================================================================
     $schema = Get-GuardPolicySchema -Root $repoRoot
-    Assert-True ($null -ne $schema -and $schema.Version -eq '5.10.2' -and $schema.Policies.Count -eq 17 -and $schema.RollbackMinutesDefault -eq 45) `
-        'R12a: scripts\policy-schema.json defines Version=5.10.2, 17 policies, and RollbackMinutesDefault=45'
+    Assert-True ($null -ne $schema -and $schema.Version -eq '5.10.3' -and $schema.Policies.Count -eq 17 -and $schema.RollbackMinutesDefault -eq 45) `
+        'R12a: scripts\policy-schema.json defines Version=5.10.3, 17 policies, and RollbackMinutesDefault=45'
 
     $defEnabled = @($schema.Policies | Where-Object { [bool]$_.Default }).Count
     Assert-True ($defEnabled -eq 16) 'R12b: policy-schema.json has 16 default-enabled policies (StrictNrptDoh OFF)'
@@ -387,7 +387,7 @@ try {
     $commit08 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\08-commit.ps1'), [System.Text.Encoding]::UTF8)
     $csprojTxt = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\AI-Net-Guard.Gui.csproj'), [System.Text.Encoding]::UTF8)
     $locCsTxt = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\Services\LocalizationService.cs'), [System.Text.Encoding]::UTF8)
-    $relNotePath = Join-Path $repoRoot 'docs\releases\v5.10.2.md'
+    $relNotePath = Join-Path $repoRoot 'docs\releases\v5.10.3.md'
 
     $missingSchemaKeys = @()
     foreach ($p in $schema.Policies) {
@@ -399,17 +399,326 @@ try {
     }
     Assert-True ($missingSchemaKeys.Count -eq 0) 'R12c: all 17 policy-schema.json keys appear in GuardPolicy.cs, lib-guard-common.ps1, README.md, and README_EN.md' ($missingSchemaKeys -join ', ')
 
-    $docsAligned = ($readmeZh -match 'verify-leak-test\.ps1') -and ($readmeZh -match '3') -and ($readmeZh -match 'AI-Net-Guard-portable\.zip') -and
-                   ($readmeEn -match 'verify-leak-test\.ps1') -and ($readmeEn -match '3') -and ($readmeEn -match 'AI-Net-Guard-portable\.zip') -and
+    # Both READMEs must document ALL 4 verify-leak-test exit codes on one line each (0/1/2/3 semantics).
+    $docsZhExit = $readmeZh -match '(?m)^.*verify-leak-test\.ps1.*0.*\u901a\u8fc7.*1.*\u5931\u8d25.*2.*(\u672a\u786e\u8ba4|\u4e0d\u53ef\u5224\u5b9a).*3.*\u8fde\u901a\u6027.*$'
+    $docsEnExit = $readmeEn -match '(?im)^.*verify-leak-test\.ps1.*0.*pass.*1.*fail.*2.*inconclusive.*3.*connectivity.*$'
+    $batOwnershipOk = ($batTxt -match 'adapter-ownership\.json') -and ($batTxt -notmatch '\$g=@\(''223\.5\.5\.5'',''223\.6\.6\.6'',''1\.1\.1\.1''\)')
+    $docsAligned = $docsZhExit -and $docsEnExit -and $batOwnershipOk -and
+                   ($readmeZh -match 'AI-Net-Guard-portable\.zip') -and
+                   ($readmeEn -match 'AI-Net-Guard-portable\.zip') -and
                    ($readmeZh -notmatch '<\s*100\s*ms') -and ($readmeEn -notmatch '<\s*100\s*ms') -and
                    ($readmeZh -notmatch '\u4e0d\u4f9d\u8d56 PowerShell') -and ($readmeEn -notmatch 'without PowerShell') -and
                    ($commit08 -notmatch 'version: 5\.4') -and ($commit08 -notmatch 'Configuration v5\.4') -and
                    ($ap14Txt -match '\[int\]\$RollbackMinutes = 45') -and
-                   ($csprojTxt -match '<Version>5\.10\.2</Version>') -and
-                   ($locCsTxt -match 'v5\.10\.2') -and ($locCsTxt -notmatch '14 \u9879\u63a8\u8350\u9632\u62a4') -and ($locCsTxt -notmatch 'all 14 recommended') -and
+                   ($csprojTxt -match '<Version>5\.10\.3</Version>') -and
+                   ($locCsTxt -match 'v5\.10\.3') -and ($locCsTxt -notmatch '14 \u9879\u63a8\u8350\u9632\u62a4') -and ($locCsTxt -notmatch 'all 14 recommended') -and
                    ($mwTxt -match 'else if \(code == 2\)') -and ($mwTxt -match 'else if \(code == 7\)') -and
                    (Test-Path -LiteralPath $relNotePath)
-    Assert-True $docsAligned 'R12d: docs, version 5.10.2, verify-leak exit codes 0-3, GUI partial/inconclusive handlers, and 45-min rollback timer are aligned'
+    Assert-True $docsAligned 'R12d: README.md/README_EN.md document all 4 verify-leak-test exit codes; docs, version 5.10.3, GUI handlers, 45-min rollback, and BAT ownership guard are aligned' `
+        ('zhExit=' + $docsZhExit + ' enExit=' + $docsEnExit + ' batOwnership=' + $batOwnershipOk)
+
+    # ==================================================================
+    # R13: Pre-mutation proxy snapshot must persist before any registry write (fail-closed)
+    # ==================================================================
+    $r13Root = Join-Path $tmpRoot 'r13'
+    New-Item -ItemType Directory -Path (Join-Path $r13Root 'backup') -Force | Out-Null
+    $regR13A = Join-Path $sbRegRoot 'R13A'
+    New-Item -Path $regR13A -Force | Out-Null
+    Set-ItemProperty -LiteralPath $regR13A -Name 'ProxyEnable' -Value 1 -Type DWord
+    Set-ItemProperty -LiteralPath $regR13A -Name 'ProxyServer' -Value '10.1.2.3:8080' -Type String
+    Set-ItemProperty -LiteralPath $regR13A -Name 'ProxyOverride' -Value 'intranet.local' -Type String
+
+    $r13aRes = Invoke-GuardSystemProxyChange -Enable $true -Root $r13Root -Scope 'CurrentUser' -TargetSids @('R13A') `
+        -RegistryRootMap @{ 'R13A' = $regR13A } -WinInetNotifier { } -ProxyPortOverride 10808 `
+        -SnapshotWriteHook { throw 'simulated snapshot disk error' }
+    $r13aEn = (Get-ItemProperty -LiteralPath $regR13A -Name 'ProxyEnable').ProxyEnable
+    $r13aSrv = (Get-ItemProperty -LiteralPath $regR13A -Name 'ProxyServer').ProxyServer
+    $r13aOvr = (Get-ItemProperty -LiteralPath $regR13A -Name 'ProxyOverride').ProxyOverride
+    Assert-True ($r13aRes.OverallStatus -eq 'Failed' -and $r13aRes.ExitCode -eq 1 -and $r13aEn -eq 1 -and $r13aSrv -eq '10.1.2.3:8080' -and $r13aOvr -eq 'intranet.local') `
+        'R13a: pre-mutation snapshot persistence failure fails closed (exit 1) and leaves proxy registry 100% unchanged' `
+        ('status=' + $r13aRes.OverallStatus + ' rc=' + $r13aRes.ExitCode + ' server=' + $r13aSrv)
+
+    $regR13B = Join-Path $sbRegRoot 'R13B'
+    New-Item -Path $regR13B -Force | Out-Null
+    Set-ItemProperty -LiteralPath $regR13B -Name 'ProxyEnable' -Value 1 -Type DWord
+    Set-ItemProperty -LiteralPath $regR13B -Name 'ProxyServer' -Value '10.1.2.3:8080' -Type String
+    Set-ItemProperty -LiteralPath $regR13B -Name 'ProxyOverride' -Value 'intranet.local' -Type String
+    $script:r13bWrites = 0
+    $r13bHook = {
+        param($StatePath, $StateStore)
+        $script:r13bWrites++
+        if ($script:r13bWrites -eq 1) {
+            Write-GuardProxyStateStore -StatePath $StatePath -UserMap $StateStore
+        }
+        else {
+            throw 'simulated post-write snapshot disk error'
+        }
+    }
+    $r13bRes = Invoke-GuardSystemProxyChange -Enable $true -Root $r13Root -Scope 'CurrentUser' -TargetSids @('R13B') `
+        -RegistryRootMap @{ 'R13B' = $regR13B } -WinInetNotifier { } -ProxyPortOverride 10808 `
+        -SnapshotWriteHook $r13bHook
+    Assert-True ($r13bRes.OverallStatus -eq 'Partial' -and $r13bRes.ExitCode -eq 7) `
+        'R13b: post-write snapshot save failure returns Partial (exit 7), never a silent success' `
+        ('status=' + $r13bRes.OverallStatus + ' rc=' + $r13bRes.ExitCode + ' writes=' + $script:r13bWrites)
+
+    # ==================================================================
+    # R14: Mid-operation crash detection, interrupted journal preservation, proxy restore
+    # ==================================================================
+    $r14Root = Join-Path $tmpRoot 'r14'
+    $r14Backup = Join-Path $r14Root 'backup'
+    New-Item -ItemType Directory -Path $r14Backup -Force | Out-Null
+    $r14Desired = [pscustomobject]@{ Preset = 'Recommended'; DnsServer = '223.5.5.5' }
+    $r14Actual = [pscustomobject]@{ TunUp = $false; Note = 'r14a-snapshot' }
+    $r14Journal = Start-GuardOperationJournal -BackupDir $r14Backup -OperationType 'ApplyPolicy' -DesiredPolicy $r14Desired -ActualSystemSnapshot $r14Actual -OperationId 'r14a-op-1'
+    [void](Add-GuardOperationStep -Journal $r14Journal -Step 'Seed baseline' -Before 'none' -Target 'baseline.json' -Readback 'written' -Status 'OK')
+    [void](Add-GuardOperationStep -Journal $r14Journal -Step 'Write firewall' -Before 'Allow' -Target 'Block' -Readback 'Block' -Status 'OK')
+    $r14JournalPath = Join-Path $r14Backup 'last-apply-steps.json'
+    $r14j = ([System.IO.File]::ReadAllText($r14JournalPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
+    $r14StepsOk = (@($r14j.Steps).Count -eq 2)
+    $r14DesiredOk = ($r14j.PSObject.Properties['DesiredPolicy'] -and $r14j.DesiredPolicy.Preset -eq 'Recommended')
+    $r14ActualOk = ($r14j.PSObject.Properties['ActualSystemSnapshot'] -and $r14j.ActualSystemSnapshot.Note -eq 'r14a-snapshot')
+    $r14Int = Get-GuardInterruptedOperationState -BackupDir $r14Backup
+    Assert-True ($r14j.OverallStatus -eq 'InProgress' -and $r14StepsOk -and $r14DesiredOk -and $r14ActualOk -and $r14Int.HasInterrupted -and $r14Int.JournalInProgress -and $r14Int.OperationId -eq 'r14a-op-1' -and $r14Int.LastCompletedStep -eq 'Write firewall') `
+        'R14a: unfinished journal stays InProgress with 2 steps + policy/snapshot, and interrupted detection matches op and last step' `
+        ('status=' + $r14j.OverallStatus + ' steps=' + @($r14j.Steps).Count + ' op=' + $r14Int.OperationId + ' last=' + $r14Int.LastCompletedStep)
+
+    [void](Start-GuardOperationJournal -BackupDir $r14Backup -OperationType 'ApplyPolicy' -OperationId 'r14a-op-2')
+    $r14InterruptedPath = Join-Path $r14Backup 'last-apply-steps.interrupted.json'
+    $r14PreservedOk = $false
+    if (Test-Path -LiteralPath $r14InterruptedPath) {
+        $r14ip = ([System.IO.File]::ReadAllText($r14InterruptedPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
+        $r14PreservedOk = ($r14ip.OperationId -eq 'r14a-op-1')
+    }
+    Assert-True $r14PreservedOk 'R14a2: starting a new journal preserves the crashed InProgress journal as last-apply-steps.interrupted.json'
+
+    $r14bRoot = Join-Path $tmpRoot 'r14b'
+    $r14bBackup = Join-Path $r14bRoot 'backup'
+    New-Item -ItemType Directory -Path $r14bBackup -Force | Out-Null
+    $regR14B = Join-Path $sbRegRoot 'R14B'
+    New-Item -Path $regR14B -Force | Out-Null
+    Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyEnable' -Value 1 -Type DWord
+    Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyServer' -Value '127.0.0.1:10808' -Type String
+    Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyOverride' -Value 'partial-write.local' -Type String
+    $r14bState = [pscustomobject]@{
+        Version   = '5.10.3'
+        UpdatedAt = (Get-Date).ToString('o')
+        Users     = @(
+            [pscustomobject]@{
+                Sid            = 'R14B'
+                RegPath        = $regR14B
+                CapturedAt     = (Get-Date).ToString('o')
+                WriteState     = 'InProgress'
+                OperationId    = 'r14b-op'
+                PlannedEnable  = $true
+                PlannedServer  = '127.0.0.1:10808'
+                ModifiedFields = @('ProxyEnable', 'ProxyServer', 'ProxyOverride')
+                Original       = [pscustomobject]@{
+                    ProxyEnable   = [pscustomobject]@{ Exists = $true; Value = 1; Kind = 'DWord' }
+                    ProxyServer   = [pscustomobject]@{ Exists = $true; Value = '10.20.30.40:8888'; Kind = 'String' }
+                    ProxyOverride = [pscustomobject]@{ Exists = $true; Value = 'corp-r14b.local'; Kind = 'String' }
+                }
+                LastWritten    = [pscustomobject]@{}
+            }
+        )
+    }
+    Write-GuardUtf8NoBomAtomic -Path (Join-Path $r14bBackup 'system-proxy-state.json') -Content (($r14bState | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
+    $r14bProxy = Get-GuardInterruptedProxyState -BackupDir $r14bBackup
+    $r14bOp = Get-GuardInterruptedOperationState -BackupDir $r14bBackup
+    $r14bDetected = ($r14bProxy.HasInterrupted -and (@($r14bProxy.InterruptedSids) -contains 'R14B') -and $r14bOp.HasInterrupted -and (@($r14bOp.InterruptedProxySids) -contains 'R14B'))
+    [void](Restore-GuardSystemProxyState -Root $r14bRoot -RegistryRootMap @{ 'R14B' = $regR14B } -WinInetNotifier { })
+    $r14bSrv = (Get-ItemProperty -LiteralPath $regR14B -Name 'ProxyServer').ProxyServer
+    $r14bAfter = Get-GuardInterruptedProxyState -BackupDir $r14bBackup
+    Assert-True ($r14bDetected -and $r14bSrv -eq '10.20.30.40:8888' -and (-not $r14bAfter.HasInterrupted)) `
+        'R14b: interrupted proxy write is detected by both APIs, restore returns the original proxy, and interruption clears' `
+        ('detected=' + $r14bDetected + ' server=' + $r14bSrv + ' after=' + $r14bAfter.HasInterrupted)
+
+    # ==================================================================
+    # R15: pre-existing public DNS preserved when baseline missing and ownership unverified
+    # ==================================================================
+    $r15Backup = Join-Path $tmpRoot 'r15\backup'
+    New-Item -ItemType Directory -Path $r15Backup -Force | Out-Null
+    $guid15a = '{aaaaaaaa-1111-1111-1111-111111111111}'
+    $guid15b = '{bbbbbbbb-2222-2222-2222-222222222222}'
+    $live15 = @(
+        [pscustomobject]@{ Name = 'WLAN-A'; InterfaceGuid = $guid15a; InterfaceDescription = 'Intel Wi-Fi 6E'; Status = 'Up' },
+        [pscustomobject]@{ Name = 'ETH-B'; InterfaceGuid = $guid15b; InterfaceDescription = 'Realtek PCIe'; Status = 'Up' }
+    )
+    $plan15 = Resolve-GuardOwnershipFallbackPlan -BackupDir $r15Backup -CurrentAdapters $live15 -CurrentDnsMap @{ $guid15a = @('223.5.5.5'); $guid15b = @('1.1.1.1') }
+    $allUnattributed = $true
+    foreach ($n15 in @($plan15.NeedsConfirmation)) {
+        if ($n15.Classification -ne 'Unattributed') { $allUnattributed = $false }
+    }
+    Assert-True ($plan15.RestoredCount -eq 0 -and $plan15.NeedsConfirmationCount -eq 2 -and $allUnattributed) `
+        'R15: with no ownership ledger, pre-existing public DNS is never reset to DHCP (both adapters Unattributed)' `
+        ('restored=' + $plan15.RestoredCount + ' needsConfirm=' + $plan15.NeedsConfirmationCount + ' allUnattributed=' + $allUnattributed)
+
+    [void](Save-GuardAdapterOwnershipLedger -BackupDir $r15Backup -BatchId 'batch-r15' -Entries @(
+        @{ InterfaceGuid = $guid15a; OriginalName = 'WLAN-A'; Description = 'Intel Wi-Fi 6E'; OriginalWasStatic = $true; OriginalIpv4Servers = @('192.168.1.53'); LastWrittenDns = @('223.5.5.5'); LastWrittenIpv6 = $true }
+    ))
+    $plan15b = Resolve-GuardOwnershipFallbackPlan -BackupDir $r15Backup -CurrentAdapters @($live15[0]) -CurrentDnsMap @{ $guid15a = @('223.5.5.5') }
+    $t15b = if ($plan15b.RestoredCount -gt 0) { $plan15b.ToRestore[0] } else { $null }
+    $t15bServers = if ($t15b) { (@($t15b.Ipv4Servers) -join ',') } else { '' }
+    Assert-True ($plan15b.RestoredCount -eq 1 -and $t15b -ne $null -and $t15b.WasStatic -eq $true -and $t15bServers -eq '192.168.1.53' -and $t15b.Classification -eq 'OwnedAndMatches') `
+        'R15b: recorded+unmodified adapter restores its original static DNS (OwnedAndMatches)' `
+        ('restored=' + $plan15b.RestoredCount + ' servers=' + $t15bServers + ' class=' + $(if ($t15b) { $t15b.Classification } else { '' }))
+
+    # ==================================================================
+    # R16: CLI/GUI unified deployment verification semantics
+    # ==================================================================
+    $r16 = Invoke-GuardDeploymentVerify -AllowCnDirect $true `
+        -PolicyCheckHook { [pscustomobject]@{ Fails = @(); TunUp = $true } } `
+        -BasicProbeHook { [pscustomobject]@{ Status = 'Fail'; Detail = 'no route to probe host' } } `
+        -EgressProbeHook { [pscustomobject]@{ Status = 'Unconfirmed'; ObservedIp = ''; Detail = 'egress unknown' } }
+    $r16Reasons = (@($r16.FailureReasons) -join '; ')
+    $r16BasicFail = ($r16.PolicyReadback.Status -eq 'Pass') -and (-not $r16.CanCommit) -and ($r16Reasons -match 'basic connectivity')
+    $r16ReportOk = $true
+    try { Write-GuardDeploymentVerifyReport -VerifyResult $r16 | Out-Null } catch { $r16ReportOk = $false }
+    $ap14Ver = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\14-apply-policy.ps1'), [System.Text.Encoding]::UTF8)
+    $cm08Ver = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\08-commit.ps1'), [System.Text.Encoding]::UTF8)
+    $r16SourceOk = ($ap14Ver -notmatch 'Invoke-QuickConnectivityCheck') -and
+                   ($ap14Ver -match '\$depVer\.CanCommit') -and
+                   ($ap14Ver -match 'Invoke-GuardDeploymentVerify') -and
+                   ($ap14Ver -match 'Write-GuardDeploymentVerifyReport') -and
+                   ($cm08Ver -match 'Invoke-GuardDeploymentVerify') -and
+                   ($cm08Ver -match '-RequireHardenedDns') -and
+                   ($cm08Ver -match 'Write-GuardDeploymentVerifyReport')
+    Assert-True ($r16BasicFail -and $r16ReportOk -and $r16SourceOk) `
+        'R16: basic-connectivity failure blocks commit, shared report runs, and 08/14 use the unified verifier' `
+        ('basicFail=' + $r16BasicFail + ' report=' + $r16ReportOk + ' source=' + $r16SourceOk)
+
+    # ==================================================================
+    # R18: post-write user DNS modification preserved on fallback uninstall
+    # ==================================================================
+    $r18Backup = Join-Path $tmpRoot 'r18\backup'
+    New-Item -ItemType Directory -Path $r18Backup -Force | Out-Null
+    $guid18 = '{c0c0c0c0-3333-3333-3333-333333333333}'
+    [void](Save-GuardAdapterOwnershipLedger -BackupDir $r18Backup -BatchId 'batch-r18' -Entries @(
+        @{ InterfaceGuid = $guid18; OriginalName = 'WLAN'; Description = 'Intel Wi-Fi 6E'; OriginalWasStatic = $false; OriginalIpv4Servers = @(); LastWrittenDns = @('223.5.5.5') }
+    ))
+    $live18 = @([pscustomobject]@{ Name = 'WLAN'; InterfaceGuid = $guid18; InterfaceDescription = 'Intel Wi-Fi 6E'; Status = 'Up' })
+    $plan18 = Resolve-GuardOwnershipFallbackPlan -BackupDir $r18Backup -CurrentAdapters $live18 -CurrentDnsMap @{ $guid18 = @('8.8.8.8') }
+    $u18 = if ($plan18.UserModifiedCount -gt 0) { $plan18.UserModified[0] } else { $null }
+    Assert-True ($plan18.RestoredCount -eq 0 -and $plan18.UserModifiedCount -eq 1 -and $u18 -ne $null -and $u18.Classification -eq 'OwnedUserModified') `
+        'R18: a user DNS change after our write is preserved (OwnedUserModified), never reverted' `
+        ('restored=' + $plan18.RestoredCount + ' userModified=' + $plan18.UserModifiedCount)
+
+    # ==================================================================
+    # R19: USB adapter reconnect replay rewrites remaining pending items
+    # ==================================================================
+    $r19Root = Join-Path $tmpRoot 'r19'
+    $r19Backup = Join-Path $r19Root 'backup'
+    New-Item -ItemType Directory -Path $r19Backup -Force | Out-Null
+    $guidUsb1 = '{dddddddd-4444-4444-4444-444444444444}'
+    $guidUsb2 = '{eeeeeeee-5555-5555-5555-555555555555}'
+    $r19Pend = Write-GuardPendingAdapterRestore -BackupDir $r19Backup -PendingItems @(
+        [pscustomobject]@{ Name = 'USB-NIC1'; InterfaceGuid = $guidUsb1; Description = 'ASIX USB GbE'; WasStatic = $true; Ipv4Servers = @('10.5.5.53'); Ipv6Binding = $false },
+        [pscustomobject]@{ Name = 'USB-NIC2'; InterfaceGuid = $guidUsb2; Description = 'ASIX USB GbE'; WasStatic = $false; Ipv4Servers = @(); Ipv6Binding = $true }
+    )
+    $script:r19Dns = New-Object System.Collections.Generic.List[object]
+    $script:r19V6 = New-Object System.Collections.Generic.List[object]
+    $r19DnsHook = { param($Alias, $WasStatic, $Servers) $script:r19Dns.Add([pscustomobject]@{ Alias = $Alias; WasStatic = $WasStatic; Servers = @($Servers) }) }
+    $r19V6Hook = { param($Alias, $Enable) $script:r19V6.Add([pscustomobject]@{ Alias = $Alias; Enable = $Enable }) }
+    $r19Live1 = @([pscustomobject]@{ Name = 'USB-Dock-New'; InterfaceGuid = $guidUsb1; Status = 'Up' })
+    $rep1 = Invoke-GuardPendingAdapterReplay -BackupDir $r19Backup -CurrentAdapters $r19Live1 -ApplyDnsHook $r19DnsHook -ApplyIpv6Hook $r19V6Hook
+    $r19FileRaw1 = [System.IO.File]::ReadAllText($r19Pend, [System.Text.Encoding]::UTF8)
+    $r19ArrayOk = ($r19FileRaw1 -match '"Adapters"\s*:\s*\[')
+    $r19FileAfter1 = $r19FileRaw1 | ConvertFrom-Json
+    $r19Dns1 = if ($script:r19Dns.Count -gt 0) { $script:r19Dns[0] } else { $null }
+    $r19V61 = if ($script:r19V6.Count -gt 0) { $script:r19V6[0] } else { $null }
+    $r19Servers1 = if ($r19Dns1) { (@($r19Dns1.Servers) -join ',') } else { '' }
+    $r19RemainingGuid = if (@($r19FileAfter1.Adapters).Count -gt 0) { ConvertTo-GuardNormalizedGuid -Guid ([string]$r19FileAfter1.Adapters[0].InterfaceGuid) } else { '' }
+    Assert-True ($rep1.RestoredCount -eq 1 -and $rep1.RemainingCount -eq 1 -and $rep1.FailedCount -eq 0 -and $r19ArrayOk -and
+                 $r19Dns1 -ne $null -and $r19Dns1.Alias -eq 'USB-Dock-New' -and $r19Dns1.WasStatic -eq $true -and $r19Servers1 -eq '10.5.5.53' -and
+                 $r19V61 -ne $null -and $r19V61.Alias -eq 'USB-Dock-New' -and $r19V61.Enable -eq $false -and
+                 (Test-Path -LiteralPath $r19Pend) -and $r19FileAfter1.PendingCount -eq 1 -and $r19RemainingGuid -eq (ConvertTo-GuardNormalizedGuid -Guid $guidUsb2)) `
+        'R19: replaying one reconnected USB adapter restores it, keeps the other pending as JSON array, and records the new alias' `
+        ('restored=' + $rep1.RestoredCount + ' remaining=' + $rep1.RemainingCount + ' array=' + $r19ArrayOk + ' dnsHooks=' + $script:r19Dns.Count)
+
+    $script:r19Dns.Clear()
+    $script:r19V6.Clear()
+    $r19Live2 = @([pscustomobject]@{ Name = 'USB-NIC2-Reconnected'; InterfaceGuid = $guidUsb2; Status = 'Up' })
+    $rep2 = Invoke-GuardPendingAdapterReplay -BackupDir $r19Backup -CurrentAdapters $r19Live2 -ApplyDnsHook $r19DnsHook -ApplyIpv6Hook $r19V6Hook
+    $r19Dns2 = if ($script:r19Dns.Count -gt 0) { $script:r19Dns[0] } else { $null }
+    $r19V62 = if ($script:r19V6.Count -gt 0) { $script:r19V6[0] } else { $null }
+    Assert-True ($rep2.RestoredCount -eq 1 -and $rep2.RemainingCount -eq 0 -and $rep2.FailedCount -eq 0 -and
+                 $r19Dns2 -ne $null -and $r19Dns2.WasStatic -eq $false -and
+                 $r19V62 -ne $null -and $r19V62.Enable -eq $true -and
+                 (-not (Test-Path -LiteralPath $r19Pend))) `
+        'R19b: replaying the last reconnected adapter restores DHCP+IPv6 and deletes pending-adapter-restore.json' `
+        ('restored=' + $rep2.RestoredCount + ' remaining=' + $rep2.RemainingCount)
+
+    # R19c: Hotplug-only pending adapter (IPv6-disabled only, no DNS ownership) must NOT touch DNS on replay
+    $guidUsbHp = '{edededed-5555-5555-5555-555555555555}'
+    [void](Write-GuardPendingAdapterRestore -BackupDir $r19Backup -PendingItems @(
+        [pscustomobject]@{ Name = 'USB-Hotplug'; InterfaceGuid = $guidUsbHp; Description = 'ASIX USB'; Source = 'Hotplug'; WasStatic = $false; Ipv4Servers = @(); Ipv6Binding = $true }
+    ))
+    $script:r19Dns.Clear()
+    $script:r19V6.Clear()
+    $rep3 = Invoke-GuardPendingAdapterReplay -BackupDir $r19Backup -CurrentAdapters @([pscustomobject]@{ Name = 'USB-Hotplug-Now'; InterfaceGuid = $guidUsbHp; Status = 'Up' }) -ApplyDnsHook $r19DnsHook -ApplyIpv6Hook $r19V6Hook
+    Assert-True ($rep3.RestoredCount -eq 1 -and $rep3.RemainingCount -eq 0 -and $script:r19Dns.Count -eq 0 -and $script:r19V6.Count -eq 1 -and $script:r19V6[0].Enable -eq $true) `
+        'R19c: Hotplug-only pending adapter restores IPv6 only and never resets DNS' `
+        ('dnsCalls=' + $script:r19Dns.Count + ' v6Calls=' + $script:r19V6.Count)
+
+    # ==================================================================
+    # R20: v5.10.1 legacy UTF-8 BOM baseline upgrade & uninstall compatibility
+    # ==================================================================
+    $r20Backup = Join-Path $tmpRoot 'r20\backup'
+    New-Item -ItemType Directory -Path $r20Backup -Force | Out-Null
+    $guid20 = '{f0f0f0f0-6666-6666-6666-666666666666}'
+    $r20DnsPath = Join-Path $r20Backup 'dns-20251101-120000.json'
+    $r20FwPath = Join-Path $r20Backup 'firewall-before-20251101-120000.wfw'
+    $bomEnc = New-Object System.Text.UTF8Encoding($true)
+    $r20DnsObj = @{ Dns = @([pscustomobject]@{ Name = 'Ethernet'; InterfaceGuid = $guid20; Description = 'Intel I219'; Ipv4Servers = @('10.9.9.9'); WasStatic = $true; Ipv6Binding = $true }) }
+    [System.IO.File]::WriteAllText($r20DnsPath, ($r20DnsObj | ConvertTo-Json -Depth 6), $bomEnc)
+    [System.IO.File]::WriteAllText($r20FwPath, 'legacy-v5101-firewall-bytes', $bomEnc)
+    $r20Manifest = @{ Created = '2025-11-01T12:00:00+08:00'; Dns = $r20DnsPath; Firewall = $r20FwPath }
+    [System.IO.File]::WriteAllText((Join-Path $r20Backup 'baseline.json'), ($r20Manifest | ConvertTo-Json -Depth 4), $bomEnc)
+    $r20State = Get-GuardBaselineState -BackupDir $r20Backup
+    $r20ReadRaw = [System.IO.File]::ReadAllText($r20DnsPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+    $r20DnsParsed = $r20ReadRaw | ConvertFrom-Json
+    $live20 = @([pscustomobject]@{ Name = 'Ethernet'; InterfaceGuid = $guid20; InterfaceDescription = 'Intel I219'; Status = 'Up' })
+    $plan20 = Resolve-GuardAdapterRestorePlan -BackupEntries @($r20DnsParsed.Dns) -CurrentAdapters $live20
+    $r20Servers = if ($plan20.RestoredCount -gt 0) { (@($plan20.ToRestore[0].Ipv4Servers) -join ',') } else { '' }
+    Assert-True ($r20State.Status -eq 'Intact' -and $r20State.IsLegacy -and $r20State.HasDns -and $r20State.HasFirewall -and
+                 $plan20.RestoredCount -eq 1 -and $plan20.ToRestore[0].WasStatic -eq $true -and $r20Servers -eq '10.9.9.9') `
+        'R20: BOM-encoded v5.10.1 legacy baseline is Intact and still restores the original static DNS on uninstall' `
+        ('status=' + $r20State.Status + ' legacy=' + $r20State.IsLegacy + ' restored=' + $plan20.RestoredCount + ' servers=' + $r20Servers)
+
+    # ==================================================================
+    # R21: repeated apply is idempotent for original snapshots & ownership
+    # ==================================================================
+    $r21Backup = Join-Path $tmpRoot 'r21\backup'
+    New-Item -ItemType Directory -Path $r21Backup -Force | Out-Null
+    $guid21 = '{f1f1f1f1-7777-7777-7777-777777777777}'
+    [void](Save-GuardAdapterOwnershipLedger -BackupDir $r21Backup -BatchId 'batch-1' -Entries @(
+        @{ InterfaceGuid = $guid21; OriginalName = 'WLAN'; OriginalWasStatic = $true; OriginalIpv4Servers = @('10.1.1.53'); LastWrittenDns = @('223.5.5.5') }
+    ))
+    [void](Save-GuardAdapterOwnershipLedger -BackupDir $r21Backup -OperationId 'op-2' -Entries @(
+        @{ InterfaceGuid = $guid21; LastWrittenDns = @('1.1.1.1') }
+    ))
+    $r21Ledger = Read-GuardAdapterOwnershipLedger -BackupDir $r21Backup
+    $r21Rec = $r21Ledger[(ConvertTo-GuardNormalizedGuid -Guid $guid21)]
+    $r21OrigServers = if ($r21Rec) { (@($r21Rec.OriginalIpv4Servers) -join ',') } else { 'MISSING' }
+    $r21LastDns = if ($r21Rec) { (@($r21Rec.LastWrittenDns) -join ',') } else { 'MISSING' }
+    Assert-True ($r21Rec -ne $null -and $r21Rec.OriginalWasStatic -eq $true -and $r21OrigServers -eq '10.1.1.53' -and $r21LastDns -eq '1.1.1.1') `
+        'R21a: a second ledger save preserves the original DNS snapshot while updating LastWrittenDns' `
+        ('orig=' + $r21OrigServers + ' last=' + $r21LastDns)
+
+    $r21Root = Join-Path $tmpRoot 'r21-proxy'
+    New-Item -ItemType Directory -Path (Join-Path $r21Root 'backup') -Force | Out-Null
+    $regR21 = Join-Path $sbRegRoot 'R21'
+    New-Item -Path $regR21 -Force | Out-Null
+    Set-ItemProperty -LiteralPath $regR21 -Name 'ProxyEnable' -Value 1 -Type DWord
+    Set-ItemProperty -LiteralPath $regR21 -Name 'ProxyServer' -Value '10.50.60.70:9999' -Type String
+    Set-ItemProperty -LiteralPath $regR21 -Name 'ProxyOverride' -Value 'corp-r21.local' -Type String
+    $r21Map = @{ 'R21' = $regR21 }
+    [void](Invoke-GuardSystemProxyChange -Enable $true -Root $r21Root -Scope 'CurrentUser' -TargetSids @('R21') -RegistryRootMap $r21Map -WinInetNotifier { } -ProxyPortOverride 10808)
+    $r21Res2 = Invoke-GuardSystemProxyChange -Enable $true -Root $r21Root -Scope 'CurrentUser' -TargetSids @('R21') -RegistryRootMap $r21Map -WinInetNotifier { } -ProxyPortOverride 10808
+    $r21StateStore = Read-GuardProxyStateStore -StatePath (Join-Path $r21Root 'backup\system-proxy-state.json')
+    $r21Orig = $r21StateStore['R21'].Original
+    Assert-True ($r21Res2.OverallStatus -eq 'Succeeded' -and $r21Res2.ExitCode -eq 0 -and $r21Res2.WinInet.Status -eq 'AlreadyMatched' -and $r21Res2.WinInet.AlreadyCount -eq 1 -and $r21Res2.WinInet.WrittenCount -eq 0 -and $r21Orig.ProxyServer.Value -eq '10.50.60.70:9999') `
+        'R21b: re-applying identical proxy settings is a no-op (AlreadyMatched) and never rewrites the Original snapshot' `
+        ('status=' + $r21Res2.OverallStatus + ' wininet=' + $r21Res2.WinInet.Status + ' already=' + $r21Res2.WinInet.AlreadyCount + ' written=' + $r21Res2.WinInet.WrittenCount)
 }
 finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

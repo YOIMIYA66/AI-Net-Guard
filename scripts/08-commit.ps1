@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.2 - step 4: commit (verify invariants, install monitor tasks, then cancel auto-rollback).
+    AI-Net-Guard v5.10.3 - step 4: commit (verify invariants, install monitor tasks, then cancel auto-rollback).
 
 .DESCRIPTION
     Run this only after 03-verify.ps1 passed. Before removing the auto-rollback
@@ -69,6 +69,7 @@ if (-not $libRecovery) {
 . $libRecovery
 
 $allowCn = $true
+$requireHardenedDns = $true
 $policyFile = Join-Path (Join-Path $Root 'backup') 'guard-policy.json'
 if (Test-Path -LiteralPath $policyFile) {
     try {
@@ -76,19 +77,27 @@ if (Test-Path -LiteralPath $policyFile) {
         if ($polObj -and $polObj.PSObject.Properties['AllowCnDirect'] -and ($polObj.AllowCnDirect -is [bool])) {
             $allowCn = [bool]$polObj.AllowCnDirect
         }
+        $hasLockDns = ($polObj -and $polObj.PSObject.Properties['LockPhysicalDns'] -and ($polObj.LockPhysicalDns -is [bool]))
+        $hasStrictDoh = ($polObj -and $polObj.PSObject.Properties['StrictNrptDoh'] -and ($polObj.StrictNrptDoh -is [bool]))
+        if ($hasLockDns -or $hasStrictDoh) {
+            $lockDnsVal = if ($hasLockDns) { [bool]$polObj.LockPhysicalDns } else { $false }
+            $strictDohVal = if ($hasStrictDoh) { [bool]$polObj.StrictNrptDoh } else { $false }
+            $requireHardenedDns = ($lockDnsVal -or $strictDohVal)
+        }
     } catch { }
 }
 
-Write-Host '=== AI-Net-Guard v5.10.2 Commit Verification ===' -ForegroundColor Cyan
-$ver = Invoke-GuardDeploymentVerify -V2rayNRoot $V2rayNRoot -TunName $TunName -AllowCnDirect $allowCn -ExpectedEgressIps $ExpectedEgressIps
+Write-Host '=== AI-Net-Guard v5.10.3 Commit Verification ===' -ForegroundColor Cyan
+$ver = Invoke-GuardDeploymentVerify -V2rayNRoot $V2rayNRoot -TunName $TunName -AllowCnDirect $allowCn -RequireHardenedDns $requireHardenedDns -ExpectedEgressIps $ExpectedEgressIps
 
-Write-Host ('  [1] Policy readback    : ' + $ver.PolicyReadback.Status) -ForegroundColor $(if ($ver.PolicyReadback.Status -eq 'Pass') { 'Green' } else { 'Red' })
-foreach ($pf in $ver.PolicyReadback.Fails) { Write-Host ('        - ' + $pf) -ForegroundColor Red }
-Write-Host ('  [2] Basic connectivity : ' + $ver.BasicConnectivity.Status + ' (' + $ver.BasicConnectivity.Detail + ')') -ForegroundColor $(if ($ver.BasicConnectivity.Status -eq 'Pass') { 'Green' } elseif ($ver.BasicConnectivity.Status -eq 'Fail') { 'Red' } else { 'Yellow' })
-Write-Host ('  [3] Proxy egress       : ' + $ver.ProxyEgress.Status + ' (' + $ver.ProxyEgress.Detail + ')') -ForegroundColor $(if ($ver.ProxyEgress.Status -eq 'Pass') { 'Green' } elseif ($ver.ProxyEgress.Status -eq 'Fail') { 'Red' } else { 'Yellow' })
+Write-GuardDeploymentVerifyReport -VerifyResult $ver
 
 if (-not $ver.CanCommit) {
     Write-Host 'Refusing to commit - required verification checks failed:' -ForegroundColor Red
+    foreach ($reason in @($ver.FailureReasons)) {
+        if (-not $reason) { continue }
+        Write-Host ('  - ' + $reason) -ForegroundColor Red
+    }
     if (-not $Force) {
         $timerSt = Get-GuardRollbackTimerState
         Write-Host ('Rollback safety timer status: ' + $timerSt.Detail) -ForegroundColor Yellow

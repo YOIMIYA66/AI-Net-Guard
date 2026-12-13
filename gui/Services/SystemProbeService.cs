@@ -54,6 +54,9 @@ namespace AiNetGuard.Gui.Services
         public bool PendingTestRollbackTask { get; set; }
         public DateTime? PendingRollbackExpiresAt { get; set; }
         public int LastApplyFailedSteps { get; set; }
+        public bool HasInterruptedOperation { get; set; }
+        public string InterruptedOperationSummary { get; set; } = "";
+        public int PendingAdapterRestoreCount { get; set; }
         public bool AclLocked { get; set; }
 
         public bool SystemProxyEnabled { get; set; }
@@ -679,9 +682,102 @@ namespace AiNetGuard.Gui.Services
                 {
                     string jRaw = File.ReadAllText(jPath, System.Text.Encoding.UTF8);
                     snap.LastApplyFailedSteps = Regex.Matches(jRaw, "\"Status\"\\s*:\\s*\"Failed\"", RegexOptions.IgnoreCase).Count;
+                    string jClean = jRaw.TrimStart('\uFEFF');
+                    try
+                    {
+                        OperationJournalDto dto = ParseOperationJournal(System.Text.Encoding.UTF8.GetBytes(jClean));
+                        if (dto != null && string.Equals(dto.OverallStatus, "InProgress", StringComparison.OrdinalIgnoreCase))
+                        {
+                            snap.HasInterruptedOperation = true;
+                            snap.InterruptedOperationSummary = $"Operation {dto.OperationId} ({dto.OperationType}) did not finish";
+                        }
+                    }
+                    catch { }
                 }
             }
             catch { }
+
+            try
+            {
+                string proxyStatePath = Path.Combine(backupDir, "system-proxy-state.json");
+                if (File.Exists(proxyStatePath))
+                {
+                    string proxyRaw = File.ReadAllText(proxyStatePath, System.Text.Encoding.UTF8).TrimStart('\uFEFF');
+                    if (Regex.IsMatch(proxyRaw, "\"WriteState\"\\s*:\\s*\"InProgress\"", RegexOptions.IgnoreCase))
+                    {
+                        snap.HasInterruptedOperation = true;
+                        snap.InterruptedOperationSummary = string.IsNullOrEmpty(snap.InterruptedOperationSummary)
+                            ? "System proxy write interrupted"
+                            : snap.InterruptedOperationSummary + "; System proxy write interrupted";
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                string pendingPath = Path.Combine(backupDir, "pending-adapter-restore.json");
+                if (File.Exists(pendingPath))
+                {
+                    string pendingRaw = File.ReadAllText(pendingPath, System.Text.Encoding.UTF8).TrimStart('\uFEFF');
+                    PendingAdapterRestoreDto pdto = ParsePendingAdapterRestore(System.Text.Encoding.UTF8.GetBytes(pendingRaw));
+                    if (pdto != null)
+                    {
+                        snap.PendingAdapterRestoreCount = pdto.PendingCount > 0 ? pdto.PendingCount : (pdto.Adapters?.Length ?? 0);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        [DataContract]
+        private sealed class OperationJournalDto
+        {
+            [DataMember(Name = "OperationId")]
+            public string OperationId { get; set; }
+
+            [DataMember(Name = "OperationType")]
+            public string OperationType { get; set; }
+
+            [DataMember(Name = "OverallStatus")]
+            public string OverallStatus { get; set; }
+        }
+
+        [DataContract]
+        private sealed class PendingAdapterRestoreDto
+        {
+            [DataMember(Name = "PendingCount")]
+            public int PendingCount { get; set; }
+
+            [DataMember(Name = "Adapters")]
+            public PendingAdapterDto[] Adapters { get; set; }
+        }
+
+        [DataContract]
+        private sealed class PendingAdapterDto
+        {
+            [DataMember(Name = "InterfaceGuid")]
+            public string InterfaceGuid { get; set; }
+        }
+
+        private static OperationJournalDto ParseOperationJournal(byte[] utf8Bytes)
+        {
+            if (utf8Bytes == null || utf8Bytes.Length == 0) return null;
+            using (var ms = new MemoryStream(utf8Bytes))
+            {
+                var ser = new DataContractJsonSerializer(typeof(OperationJournalDto));
+                return ser.ReadObject(ms) as OperationJournalDto;
+            }
+        }
+
+        private static PendingAdapterRestoreDto ParsePendingAdapterRestore(byte[] utf8Bytes)
+        {
+            if (utf8Bytes == null || utf8Bytes.Length == 0) return null;
+            using (var ms = new MemoryStream(utf8Bytes))
+            {
+                var ser = new DataContractJsonSerializer(typeof(PendingAdapterRestoreDto));
+                return ser.ReadObject(ms) as PendingAdapterRestoreDto;
+            }
         }
 
         [DataContract]
