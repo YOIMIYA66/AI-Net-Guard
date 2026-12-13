@@ -1,24 +1,28 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.1 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
+    AI-Net-Guard v5.10.2 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
 
 .DESCRIPTION
-    Reads <Root>\backup\guard-policy.json (or -PolicyPath) and enforces all 16
-    configurable AI-Net-Guard feature switches deterministically:
+    Reads <Root>\backup\guard-policy.json (or -PolicyPath) and enforces all 17
+    configurable AI-Net-Guard policy switches (16 protection/self-heal switches +
+    1 AutoSystemProxy preference, defined in scripts\policy-schema.json):
 
-      * On a clean machine (no baseline.json yet): runs preflight checks,
-        captures pristine DNS/IPv6/NTP/LLMNR/SMHNR + Firewall baselines via
-        01-dns-hardening.ps1 and 02-killswitch.ps1 (with 30-min auto-rollback
-        safety net), verifies live connectivity & core invariants, auto-commits,
-        and configures tasks + ACL lock according to policy.
-      * On an existing deployment (baseline.json already present): performs fast,
-        non-destructive incremental reconfiguration of every toggled ON/OFF
-        setting without overwriting baseline.json, restoring individual disabled
-        features cleanly from the original baseline.
+      * On a clean machine (baseline state = NotInstalled or InstallInterrupted):
+        runs preflight checks, captures pristine DNS/IPv6/NTP/LLMNR/SMHNR + Firewall
+        baselines via 01-dns-hardening.ps1 and 02-killswitch.ps1 (with verified
+        45-min auto-rollback safety net), verifies policy readback & connectivity,
+        installs & verifies tasks before cancelling rollback timer, and commits.
+      * On an existing deployment (baseline state = Intact): saves a pre-apply
+        snapshot, performs fast non-destructive incremental reconfiguration without
+        overwriting baseline.json, restoring individual disabled features cleanly
+        by adapter InterfaceGuid.
+      * On a corrupted baseline (baseline state = Corrupted): fails closed (exit 6)
+        instead of overwriting baseline.json or treating the host as fresh.
 
-    Also provides -SetSystemProxy / -ClearSystemProxy to toggle HKCU/HKU WinINET
-    system proxy and sync v2rayN guiNConfig.json (default apply mode enables auto
-    system proxy for chained/residential IP nodes using v2rayN's active local port).
+    Also provides -SetSystemProxy / -ClearSystemProxy scoped to the current user
+    by default (deduplicated by SID), with pre-change WinINET snapshot, readback
+    verification across WinINET / v2rayN / policy JSON, and distinct exit codes
+    (0 = full success, 7 = partial, 1 = failed).
 
 .NOTES
     Windows 10/11, PowerShell 5.1 or 7.x. Must run elevated. Pure ASCII script.
@@ -35,6 +39,9 @@ param(
     [switch]$SyncNodeOnly,
     [switch]$SyncCandidateNodes,
     [switch]$ForceCommit,
+    [int]$RollbackMinutes = 45,
+    [ValidateSet('CurrentUser', 'AllLoadedUsers')][string]$ProxyScope = 'CurrentUser',
+    [string[]]$ExpectedEgressIps = @(),
     [ValidateSet('', 'On', 'Off')][string]$TemporaryIpv6 = ''
 )
 
@@ -81,6 +88,14 @@ if (-not (Test-Path -LiteralPath $libBrowserApply)) {
     exit 1
 }
 . $libBrowserApply
+
+$libRecoveryApply = Get-PolicyScriptPath 'lib-guard-recovery.ps1'
+if (-not (Test-Path -LiteralPath $libRecoveryApply)) {
+    Write-Host ('[!] lib-guard-recovery.ps1 not found: ' + $libRecoveryApply) -ForegroundColor Red
+    Write-Host '    refusing to apply policy without baseline integrity, GUID restore, and scoped proxy helpers.' -ForegroundColor Red
+    exit 1
+}
+. $libRecoveryApply
 
 function Write-Step([string]$msg) { Write-Host ('[+] ' + $msg) -ForegroundColor Cyan }
 function Write-Ok([string]$msg)   { Write-Host ('    [OK] ' + $msg) -ForegroundColor Green }
@@ -163,159 +178,60 @@ function Set-GuardSystemProxyState {
     param(
         [Parameter(Mandatory = $true)][bool]$Enable,
         [string]$V2Root = '',
-        [switch]$OnlyEnableWinInetIfCoreReady
+        [switch]$OnlyEnableWinInetIfCoreReady,
+        [ValidateSet('CurrentUser', 'AllLoadedUsers')][string]$Scope = 'CurrentUser',
+        [switch]$UpdatePolicyFlag,
+        [string]$RootDir = ''
     )
 
     $resolvedV2 = Resolve-GuardV2rayNRootPath -Current $V2Root
-    $proxyPort = Get-GuardV2rayNLocalProxyPort -V2rayNRoot $resolvedV2
-    $proxyServer = '127.0.0.1:' + $proxyPort
-    $proxyOverride = Get-GuardV2rayNProxyOverride -V2rayNRoot $resolvedV2
-    $updatedHives = 0
-    $winInetApplied = $false
-    $v2Updated = $false
-
-    $shouldEnableWinInet = $Enable
-    if ($Enable -and $OnlyEnableWinInetIfCoreReady -and -not (Test-GuardLocalProxyReady -Port $proxyPort)) {
-        $shouldEnableWinInet = $false
-    }
-
-    if ($shouldEnableWinInet) {
-        $hkcuKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-        if (Test-Path -LiteralPath $hkcuKey) {
-            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyEnable' -Value 1 -Type DWord
-            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyServer' -Value $proxyServer -Type String
-            Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyOverride' -Value $proxyOverride -Type String
-            $updatedHives++
-        }
-        foreach ($hive in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
-            if ($hive.PSChildName -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$') { continue }
-            $ik = 'Registry::HKEY_USERS\' + $hive.PSChildName + '\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-            if (Test-Path -LiteralPath $ik) {
-                Set-ItemProperty -LiteralPath $ik -Name 'ProxyEnable' -Value 1 -Type DWord -ErrorAction SilentlyContinue
-                Set-ItemProperty -LiteralPath $ik -Name 'ProxyServer' -Value $proxyServer -Type String -ErrorAction SilentlyContinue
-                Set-ItemProperty -LiteralPath $ik -Name 'ProxyOverride' -Value $proxyOverride -Type String -ErrorAction SilentlyContinue
-                $updatedHives++
-            }
-        }
-        Invoke-GuardWinInetNotify
-        $winInetApplied = $true
-    }
-    elseif (-not $Enable) {
-        $hkcuKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-        if (Test-Path -LiteralPath $hkcuKey) {
-            $cur = Get-ItemProperty -LiteralPath $hkcuKey -ErrorAction SilentlyContinue
-            if ($cur -and $cur.ProxyEnable -ne 0) {
-                Set-ItemProperty -LiteralPath $hkcuKey -Name 'ProxyEnable' -Value 0 -Type DWord
-                $updatedHives++
-            }
-        }
-        foreach ($hive in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
-            if ($hive.PSChildName -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$') { continue }
-            $ik = 'Registry::HKEY_USERS\' + $hive.PSChildName + '\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-            $ie = Get-ItemProperty -LiteralPath $ik -ErrorAction SilentlyContinue
-            if ($ie -and $ie.ProxyEnable -ne 0) {
-                Set-ItemProperty -LiteralPath $ik -Name 'ProxyEnable' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-                $updatedHives++
-            }
-        }
-        Invoke-GuardWinInetNotify
-        $winInetApplied = $true
-    }
-
-    $targetSysProxyType = if ($Enable) { 1 } else { 0 }
-    if ($resolvedV2 -and (Test-Path -LiteralPath (Join-Path $resolvedV2 'guiConfigs\guiNConfig.json'))) {
-        try {
-            $guiCfgFile = Join-Path $resolvedV2 'guiConfigs\guiNConfig.json'
-            $guiCfg = Get-Content -LiteralPath $guiCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($guiCfg.SystemProxyItem -and $guiCfg.SystemProxyItem.SysProxyType -ne $targetSysProxyType) {
-                $guiCfg.SystemProxyItem.SysProxyType = $targetSysProxyType
-                $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-                [System.IO.File]::WriteAllText($guiCfgFile, ($guiCfg | ConvertTo-Json -Depth 10) + [Environment]::NewLine, $utf8NoBom)
-                $v2Updated = $true
-            }
-        }
-        catch { }
-    }
-
-    return [pscustomobject]@{
-        ProxyServer    = $proxyServer
-        ProxyPort      = $proxyPort
-        UpdatedHives   = $updatedHives
-        WinInetApplied = $winInetApplied
-        V2rayNUpdated  = $v2Updated
-        SysProxyType   = $targetSysProxyType
-    }
+    $effectiveRoot = if ($RootDir) { $RootDir } else { $Root }
+    return (Invoke-GuardSystemProxyChange `
+        -Enable $Enable `
+        -Root $effectiveRoot `
+        -V2rayNRoot $resolvedV2 `
+        -Scope $Scope `
+        -OnlyEnableWinInetIfCoreReady:$OnlyEnableWinInetIfCoreReady `
+        -UpdatePolicyFlag:$UpdatePolicyFlag)
 }
 
-function Update-GuardPolicyAutoSystemProxyFlag {
-    param([string]$RootDir, [bool]$Value)
-    $flagLock = $null
-    try {
-        $pf = Join-Path (Join-Path $RootDir 'backup') 'guard-policy.json'
-        if (-not (Test-Path -LiteralPath $pf)) { return }
-        if (Get-Command Enter-GuardWriteLock -ErrorAction SilentlyContinue) {
-            $flagLock = Enter-GuardWriteLock -TimeoutMs 30000
-        }
-        $raw = [System.IO.File]::ReadAllText($pf, [System.Text.Encoding]::UTF8)
-        $obj = $raw | ConvertFrom-Json
-        if (-not $obj) { return }
-        $obj | Add-Member -NotePropertyName 'AutoSystemProxy' -NotePropertyValue $Value -Force
-        $obj | Add-Member -NotePropertyName 'UpdatedAt' -NotePropertyValue (Get-Date).ToString('o') -Force
-        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-        $tmp = $pf + '.tmp.' + $PID
-        [System.IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Depth 6) + [Environment]::NewLine, $utf8NoBom)
-        Move-Item -LiteralPath $tmp -Destination $pf -Force
-        $lg = Join-Path (Join-Path $RootDir 'backup') 'guard-policy.last-good.json'
-        if (Test-Path -LiteralPath $lg) {
-            Save-GuardPolicyLastGood -PolicyPath $pf -LastGoodPath $lg
-        }
+function Write-GuardProxyResultSummary {
+    param($ProxyRes)
+    if (-not $ProxyRes) { return }
+    Write-Note ('WinINET       : ' + $ProxyRes.WinInet.Status + ' (scope=' + $ProxyRes.Scope + ', verified=' + $ProxyRes.WinInet.VerifiedCount + '/' + $ProxyRes.WinInet.TargetCount + ', server=' + $ProxyRes.ProxyServer + ')')
+    foreach ($wd in @($ProxyRes.WinInet.Details)) { Write-Warn ('WinINET detail: ' + $wd) }
+    Write-Note ('v2rayN config : ' + $ProxyRes.V2rayN.Status + $(if ($ProxyRes.V2rayN.Detail) { ' (' + $ProxyRes.V2rayN.Detail + ')' } elseif ($null -ne $ProxyRes.V2rayN.ReadbackSysProxyType) { ' (SysProxyType=' + $ProxyRes.V2rayN.ReadbackSysProxyType + ')' } else { '' }))
+    Write-Note ('Policy save   : ' + $ProxyRes.PolicyPersist.Status + $(if ($ProxyRes.PolicyPersist.Detail) { ' (' + $ProxyRes.PolicyPersist.Detail + ')' } elseif ($null -ne $ProxyRes.PolicyPersist.ReadbackValue) { ' (AutoSystemProxy=' + $ProxyRes.PolicyPersist.ReadbackValue + ')' } else { '' }))
+    if ($ProxyRes.OverallStatus -eq 'Succeeded') {
+        Write-Ok $ProxyRes.Summary
     }
-    catch { }
-    finally {
-        if ($flagLock -and (Get-Command Exit-GuardWriteLock -ErrorAction SilentlyContinue)) {
-            Exit-GuardWriteLock -Handle $flagLock
-        }
+    elseif ($ProxyRes.OverallStatus -eq 'Partial') {
+        Write-Warn ('PARTIAL: ' + $ProxyRes.Summary)
+        if ($ProxyRes.NextStepHint) { Write-Warn ('Next step: ' + $ProxyRes.NextStepHint) }
+    }
+    else {
+        Write-Host ('[FAIL] ' + $ProxyRes.Summary) -ForegroundColor Red
+        if ($ProxyRes.NextStepHint) { Write-Warn ('Next step: ' + $ProxyRes.NextStepHint) }
     }
 }
 
 # ------------------------------------------------------------------ SetSystemProxy action
 if ($SetSystemProxy) {
-    Write-Step 'configuring Windows WinINET system proxy (auto system proxy mode)'
-    $res = $null
-    try {
-        $res = Set-GuardSystemProxyState -Enable $true -V2Root $V2rayNRoot
-        if ($res.V2rayNUpdated) {
-            Write-Ok 'updated v2rayN config: SystemProxyItem.SysProxyType = 1 (Auto Config)'
-        }
-        Update-GuardPolicyAutoSystemProxyFlag -RootDir $Root -Value $true
-    }
-    catch {
-        Write-Warn ('WinINET update notice: ' + $_.Exception.Message)
-    }
-    $srvLabel = if ($res) { $res.ProxyServer } else { '127.0.0.1:10808' }
-    $hivesLabel = if ($res) { $res.UpdatedHives } else { 0 }
-    Write-Ok ('system proxy set to ' + $srvLabel + ' (updated hives=' + $hivesLabel + ')')
-    exit 0
+    Write-Step ('configuring Windows WinINET system proxy (scope=' + $ProxyScope + ')')
+    $res = Set-GuardSystemProxyState -Enable $true -V2Root $V2rayNRoot -Scope $ProxyScope -UpdatePolicyFlag -RootDir $Root
+    Write-GuardProxyResultSummary -ProxyRes $res
+    exit $res.ExitCode
 }
 
 # ------------------------------------------------------------------ ClearSystemProxy fast action
 if ($ClearSystemProxy) {
-    Write-Step 'turning off Windows WinINET system proxy (manual override)'
-    $res = $null
-    try {
-        $res = Set-GuardSystemProxyState -Enable $false -V2Root $V2rayNRoot
-        if ($res.V2rayNUpdated) {
-            Write-Ok 'updated v2rayN config: SystemProxyItem.SysProxyType = 0 (Clear)'
-        }
-        Update-GuardPolicyAutoSystemProxyFlag -RootDir $Root -Value $false
+    Write-Step ('turning off Windows WinINET system proxy (scope=' + $ProxyScope + ')')
+    $res = Set-GuardSystemProxyState -Enable $false -V2Root $V2rayNRoot -Scope $ProxyScope -UpdatePolicyFlag -RootDir $Root
+    Write-GuardProxyResultSummary -ProxyRes $res
+    if ($res.ExitCode -eq 0) {
+        Write-Note 'Notice: If v2rayN is running, please also verify that the bottom proxy dropdown in v2rayN is set to [Clear system proxy] (tray icon turns gray).'
     }
-    catch {
-        Write-Warn ('WinINET refresh notice: ' + $_.Exception.Message)
-    }
-    $hivesLabel = if ($res) { $res.UpdatedHives } else { 0 }
-    Write-Ok ('system proxy disabled (updated hives=' + $hivesLabel + ')')
-    Write-Note 'Notice: If v2rayN is running, please also verify that the bottom proxy dropdown in v2rayN is set to [Clear system proxy] (tray icon turns gray).'
-    exit 0
+    exit $res.ExitCode
 }
 
 # ------------------------------------------------------------------ Load policy
@@ -328,33 +244,21 @@ if (-not $PolicyPath) {
     $PolicyPath = Join-Path $BackupDir 'guard-policy.json'
 }
 
-$policyDefaults = [ordered]@{
-    Version              = '5.5'
-    Preset               = 'Recommended'
-    DnsServer            = '223.5.5.5'
-    V2rayNRoot           = ''
-    AllowCnDirect        = $true
-    AllowLan             = $true
-    AllowNcsi            = $true
-    QuarantineRogueAllow = $true
-    LockPhysicalDns      = $true
-    DisableSmhnr         = $true
-    DisableLlmnrNetbios  = $true
-    StrictNrptDoh        = $false
-    BlockWebRtcLeak      = $true
-    DisablePhysicalIpv6  = $true
-    PreferIpv4Prefix     = $true
-    ZeroResidentMonitor  = $true
-    AutoNodeSync         = $true
-    AutoSystemProxy      = $true
-    AutoHealStaleProxy   = $true
-    DomesticNtp          = $true
-    HardenInstallAcl     = $true
-    UpdatedAt            = (Get-Date).ToString('o')
-}
+$policyDefaults = Get-GuardPolicyDefaults -Root $Root
 
 $applyExitCode = 0
 $applyErrors = New-Object System.Collections.Generic.List[string]
+$applyStepJournal = New-Object System.Collections.Generic.List[object]
+function Add-ApplyStepRecord([string]$Step, [string]$Before, [string]$Target, [string]$Readback, [string]$Status, [string]$Detail = '') {
+    $applyStepJournal.Add([pscustomobject]@{
+        Step     = $Step
+        Before   = $Before
+        Target   = $Target
+        Readback = $Readback
+        Status   = $Status
+        Detail   = $Detail
+    })
+}
 $pendingRollbackCancel = $false
 $lastGoodPolicyPath = Join-Path $BackupDir 'guard-policy.last-good.json'
 $canonicalPolicyPath = Join-Path $BackupDir 'guard-policy.json'
@@ -459,17 +363,9 @@ $targetDns = if ($policy.StrictNrptDoh) { '1.1.1.1' } elseif ($policy.DnsServer)
 $knownTuns = @($TunName, 'xray_tun', 'singbox_tun', 'mihomo_tun', 'Meta', 'Mihomo') | Select-Object -Unique
 
 function Get-BaselineDnsObject {
-    $bf = Join-Path $BackupDir 'baseline.json'
-    $dnsPath = $null
-    if (Test-Path -LiteralPath $bf) {
-        try { $dnsPath = (Get-Content -LiteralPath $bf -Raw -Encoding UTF8 | ConvertFrom-Json).Dns } catch { }
-    }
-    if (-not $dnsPath) {
-        $oldest = Get-ChildItem -Path $BackupDir -Filter 'dns-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -First 1
-        if ($oldest) { $dnsPath = $oldest.FullName }
-    }
-    if ($dnsPath -and (Test-Path -LiteralPath $dnsPath)) {
-        try { return (Get-Content -LiteralPath $dnsPath -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { }
+    $bState = Get-GuardBaselineState -BackupDir $BackupDir
+    if ($bState.HasDns -and $bState.DnsPath -and (Test-Path -LiteralPath $bState.DnsPath)) {
+        try { return (([System.IO.File]::ReadAllText($bState.DnsPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json) } catch { }
     }
     return $null
 }
@@ -583,22 +479,39 @@ function Invoke-QuickConnectivityCheck([bool]$AllowCn) {
     }
 }
 
-# ------------------------------------------------------------------ Determine Fresh Install vs Incremental Reconfigure
+# ------------------------------------------------------------------ Determine Baseline Integrity & Deployment Mode
 if ($applyExitCode -eq 0) {
-$baselineFile = Join-Path $BackupDir 'baseline.json'
-$baselineObj = $null
-if (Test-Path -LiteralPath $baselineFile) {
-    try { $baselineObj = Get-Content -LiteralPath $baselineFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+$baselineState = Get-GuardBaselineState -BackupDir $BackupDir
+if ($baselineState.Status -eq 'Corrupted') {
+    Write-Host ''
+    Write-Host ('ERROR: ' + $baselineState.Summary) -ForegroundColor Red
+    foreach ($be in $baselineState.Errors) { Write-Host ('  - ' + $be) -ForegroundColor Red }
+    if ($baselineState.CandidateFiles.Dns.Count -gt 0 -and (-not $baselineState.HasDns)) {
+        Write-Warn ('DNS backup candidate(s) requiring manual confirmation: ' + ($baselineState.CandidateFiles.Dns -join ', '))
+    }
+    if ($baselineState.CandidateFiles.Firewall.Count -gt 0 -and (-not $baselineState.HasFirewall)) {
+        Write-Warn ('Firewall backup candidate(s) requiring manual confirmation: ' + ($baselineState.CandidateFiles.Firewall -join ', '))
+    }
+    Write-Host 'Refusing to enter fresh-install mode or overwrite baseline.json while baseline is corrupted.' -ForegroundColor Red
+    Add-ApplyStepRecord 'BaselineCheck' $baselineState.Status 'Intact/NotInstalled' $baselineState.Status 'Failed' $baselineState.Summary
+    $applyExitCode = 6
 }
-$hasDnsBaseline = [bool]($baselineObj -and $baselineObj.Dns -and (Test-Path -LiteralPath $baselineObj.Dns))
-$hasFwBaseline  = [bool]($baselineObj -and $baselineObj.Firewall -and (Test-Path -LiteralPath $baselineObj.Firewall))
-$isFreshInstall = (-not $hasDnsBaseline) -or (-not $hasFwBaseline)
+else {
+$hasDnsBaseline = [bool]$baselineState.HasDns
+$hasFwBaseline  = [bool]$baselineState.HasFirewall
+$isFreshInstall = ($baselineState.Status -in @('NotInstalled', 'InstallInterrupted'))
+$modeLabel = if ($baselineState.Status -eq 'NotInstalled') { 'Initial Deployment' } elseif ($baselineState.Status -eq 'InstallInterrupted') { 'Resume Interrupted Deployment' } else { 'Incremental Update' }
 
 Write-Host ''
-Write-Host ('=== AI-Net-Guard v5.10.1 Policy Engine (' + $(if ($isFreshInstall) { 'Initial Deployment' } else { 'Incremental Update' }) + ') ===') -ForegroundColor Cyan
-Write-Note ('Root=' + $Root + '  V2rayNRoot=' + $V2rayNRoot + '  Preset=' + $policy.Preset)
+Write-Host ('=== AI-Net-Guard v5.10.2 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
+Write-Note ('Root=' + $Root + '  V2rayNRoot=' + $V2rayNRoot + '  Preset=' + $policy.Preset + '  Baseline=' + $baselineState.Status)
+Add-ApplyStepRecord 'BaselineCheck' $baselineState.Status $modeLabel $baselineState.Status 'OK' $baselineState.Summary
 
 if (-not $isFreshInstall) {
+    try {
+        $prevPolObj = if (Test-Path -LiteralPath $canonicalPolicyPath) { ([System.IO.File]::ReadAllText($canonicalPolicyPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json } else { $null }
+        [void](Save-GuardPreApplySnapshot -BackupDir $BackupDir -Policy $prevPolObj -Note 'pre-incremental-apply')
+    } catch { }
     Write-CanonicalPolicyAtomic
 }
 
@@ -652,22 +565,24 @@ if ($isFreshInstall) {
             & $psExe @dnsArgs
             if ($LASTEXITCODE -ne 0) { throw ('01-dns-hardening.ps1 exited with code ' + $LASTEXITCODE) }
 
-            # If user explicitly unchecked LockPhysicalDns (and StrictNrptDoh is off), restore original NIC DNS while keeping baseline intact
+            # If user explicitly unchecked LockPhysicalDns (and StrictNrptDoh is off), restore original NIC DNS by GUID while keeping baseline intact
             if (-not $policy.LockPhysicalDns -and -not $policy.StrictNrptDoh) {
                 $db = Get-BaselineDnsObject
                 if ($db -and $db.Dns) {
-                    foreach ($d in @($db.Dns)) {
+                    $curInitAdapters = @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue)
+                    $initPlan = Resolve-GuardAdapterRestorePlan -BackupEntries @($db.Dns) -CurrentAdapters $curInitAdapters
+                    foreach ($item in $initPlan.ToRestore) {
                         try {
-                            if ($d.WasStatic -and @($d.Ipv4Servers).Count -gt 0) {
-                                Set-DnsClientServerAddress -InterfaceAlias $d.Name -ServerAddresses @($d.Ipv4Servers) -ErrorAction SilentlyContinue
+                            if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
+                                Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction SilentlyContinue
                             }
                             else {
-                                Set-DnsClientServerAddress -InterfaceAlias $d.Name -ResetServerAddresses -ErrorAction SilentlyContinue
+                                Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ResetServerAddresses -ErrorAction SilentlyContinue
                             }
                         }
                         catch { }
                     }
-                    Write-Note 'restored original adapter DNS (LockPhysicalDns=false)'
+                    Write-Note ('restored original adapter DNS by GUID (LockPhysicalDns=false; restored=' + $initPlan.RestoredCount + ', disconnected=' + $initPlan.DisconnectedCount + ')')
                 }
                 try {
                     $cKeyInit = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
@@ -694,12 +609,12 @@ if ($isFreshInstall) {
             Set-GuardStrictNrptDoh -ServerAddress $targetDns -DohTemplate 'https://cloudflare-dns.com/dns-query'
         }
 
-        # Step 2: Capture pristine Firewall baseline & install AI-Guard rules (with 30-min rollback safety net)
+        # Step 2: Capture pristine Firewall baseline & install AI-Guard rules (with verified rollback safety net)
         if (-not $hasFwBaseline) {
-            Write-Step 'step 2/4: capturing Firewall baseline and installing kernel WFP guard rules'
+            Write-Step ('step 2/4: capturing Firewall baseline and installing kernel WFP guard rules (' + $RollbackMinutes + '-min rollback timer)')
             $ksArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Get-PolicyScriptPath '02-killswitch.ps1'),
                 '-Root', $Root, '-V2rayNRoot', $V2rayNRoot, '-TunName', $TunName, '-DnsServer', $targetDns,
-                '-RollbackMinutes', '30', '-SkipDnsCheck', '-AllowRemainingRules', '-Force')
+                '-RollbackMinutes', ([string]$RollbackMinutes), '-SkipDnsCheck', '-AllowRemainingRules', '-Force')
             if (-not $policy.AllowCnDirect)        { $ksArgs += '-StrictKillSwitchOnly' }
             if (-not $policy.AllowLan)             { $ksArgs += '-SkipLanRule' }
             if (-not $policy.AllowNcsi)            { $ksArgs += '-SkipNcsiRule' }
@@ -708,23 +623,56 @@ if ($isFreshInstall) {
             if (-not $policy.QuarantineRogueAllow) { $ksArgs += '-KeepExistingAllowRules' }
             & $psExe @ksArgs
             if ($LASTEXITCODE -ne 0) { throw ('02-killswitch.ps1 exited with code ' + $LASTEXITCODE) }
+            $timerArmed = Get-GuardRollbackTimerState
+            if ($timerArmed.Verified -and $timerArmed.Armed) {
+                Write-Ok ('auto-rollback safety timer verified: ' + $timerArmed.Detail)
+                Add-ApplyStepRecord 'RollbackTimerArm' 'None' 'Armed' $timerArmed.Detail 'OK'
+            }
+            else {
+                Write-Warn ('auto-rollback timer could not be verified: ' + $timerArmed.Detail)
+                Add-ApplyStepRecord 'RollbackTimerArm' 'None' 'Armed' $timerArmed.Detail 'Warning'
+            }
         }
 
-        # Step 3: Connectivity verification (defer cancelling AI-Guard-Test-Rollback until all finalization steps pass)
-        Write-Step 'step 3/4: verifying live connectivity (rollback timer stays armed until all finalization steps succeed)'
+        # Step 3: Separated verification (defer cancelling AI-Guard-Test-Rollback until all finalization steps pass)
+        Write-Step 'step 3/4: verifying policy readback, basic connectivity, and proxy egress (rollback timer stays armed until finalization succeeds)'
         try {
             $probeResult = Invoke-QuickConnectivityCheck -AllowCn ([bool]$policy.AllowCnDirect)
-            Write-Ok ('connectivity check passed (' + $probeResult + ')')
+            $depVer = Invoke-GuardDeploymentVerify -V2rayNRoot $V2rayNRoot -TunName $TunName -AllowCnDirect ([bool]$policy.AllowCnDirect) -RequireHardenedDns ([bool]($policy.LockPhysicalDns -or $policy.StrictNrptDoh)) -ExpectedEgressIps $ExpectedEgressIps
+            if ($depVer.PolicyReadback.Status -eq 'Pass') { Write-Ok ('policy readback    : ' + $depVer.PolicyReadback.Status) }
+            else {
+                Write-Warn ('policy readback    : ' + $depVer.PolicyReadback.Status)
+                foreach ($pfItem in @($depVer.PolicyReadback.Fails)) { Write-Warn ('  - ' + $pfItem) }
+            }
+            Write-Ok ('basic connectivity : ' + $depVer.BasicConnectivity.Status + ' (' + $probeResult + ')')
+            if ($depVer.ProxyEgress.Status -eq 'Pass') { Write-Ok ('proxy egress       : ' + $depVer.ProxyEgress.Status + ' (' + $depVer.ProxyEgress.Detail + ')') }
+            elseif ($depVer.ProxyEgress.Status -eq 'Fail') { Write-Warn ('proxy egress       : ' + $depVer.ProxyEgress.Status + ' (' + $depVer.ProxyEgress.Detail + ')') }
+            else { Write-Note ('proxy egress       : ' + $depVer.ProxyEgress.Status + ' (' + $depVer.ProxyEgress.Detail + ')') }
+            if ($depVer.PolicyReadback.Status -ne 'Pass') {
+                throw ('policy readback failed: ' + (@($depVer.PolicyReadback.Fails) -join '; '))
+            }
+            if ($depVer.ProxyEgress.Status -eq 'Fail') {
+                throw ('proxy egress mismatch: ' + $depVer.ProxyEgress.Detail)
+            }
+            Add-ApplyStepRecord 'ConnectivityVerify' 'Pending' 'Pass' ('policy=' + $depVer.PolicyReadback.Status + ';basic=' + $depVer.BasicConnectivity.Status + ';egress=' + $depVer.ProxyEgress.Status) 'OK' $probeResult
             $pendingRollbackCancel = $true
         }
         catch {
             if ($ForceCommit) {
                 Write-Warn ('connectivity probe failed (' + $_.Exception.Message + '), but -ForceCommit specified')
+                Add-ApplyStepRecord 'ConnectivityVerify' 'Pending' 'Pass' 'Forced' 'Warning' $_.Exception.Message
                 $pendingRollbackCancel = $true
             }
             else {
+                $timerStNow = Get-GuardRollbackTimerState
                 Write-Warn ('connectivity probe failed: ' + $_.Exception.Message)
-                Write-Warn 'Keeping 30-minute AI-Guard-Test-Rollback safety timer armed! Fix TUN/network or click Rollback.'
+                if ($timerStNow.Verified -and $timerStNow.Armed) {
+                    Write-Warn ('Keeping AI-Guard-Test-Rollback safety timer armed (' + $timerStNow.Detail + ')! Fix TUN/network or click Rollback.')
+                }
+                else {
+                    Write-Warn ('AI-Guard-Test-Rollback timer status unverified (' + $timerStNow.Detail + '). Fix TUN/network or run 09-rollback.ps1 manually.')
+                }
+                Add-ApplyStepRecord 'ConnectivityVerify' 'Pending' 'Pass' 'Failed' 'Failed' $_.Exception.Message
                 $applyExitCode = 4
             }
         }
@@ -990,19 +938,27 @@ else {
             Write-Ok ('LockPhysicalDns = ON (physical adapters locked to ' + $targetDns + ')')
         }
         else {
-            foreach ($pa in (Get-PhysicalAdaptersAll)) {
-                $rec = if ($dnsBackup -and $dnsBackup.Dns) { @($dnsBackup.Dns | Where-Object { $_.Name -eq $pa.Name }) | Select-Object -First 1 } else { $null }
-                try {
-                    if ($rec -and $rec.WasStatic -and @($rec.Ipv4Servers).Count -gt 0) {
-                        Set-DnsClientServerAddress -InterfaceAlias $pa.Name -ServerAddresses @($rec.Ipv4Servers) -ErrorAction SilentlyContinue
+            if ($dnsBackup -and $dnsBackup.Dns) {
+                $dnsRestorePlan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsBackup.Dns) -CurrentAdapters @(Get-PhysicalAdaptersAll)
+                foreach ($item in $dnsRestorePlan.ToRestore) {
+                    try {
+                        if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
+                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction SilentlyContinue
+                        }
+                        else {
+                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ResetServerAddresses -ErrorAction SilentlyContinue
+                        }
                     }
-                    else {
-                        Set-DnsClientServerAddress -InterfaceAlias $pa.Name -ResetServerAddresses -ErrorAction SilentlyContinue
-                    }
+                    catch { }
                 }
-                catch { }
+                Write-Ok ('LockPhysicalDns = OFF (restored original DNS by GUID: restored=' + $dnsRestorePlan.RestoredCount + ', disconnected=' + $dnsRestorePlan.DisconnectedCount + ')')
             }
-            Write-Ok 'LockPhysicalDns = OFF (restored original DHCP / custom adapter DNS)'
+            else {
+                foreach ($pa in (Get-PhysicalAdaptersAll)) {
+                    try { Set-DnsClientServerAddress -InterfaceAlias $pa.Name -ResetServerAddresses -ErrorAction SilentlyContinue } catch { }
+                }
+                Write-Ok 'LockPhysicalDns = OFF (restored adapter DNS)'
+            }
         }
     }
 
@@ -1280,14 +1236,21 @@ else {
     }
     else {
         $hpFile = Join-Path $BackupDir 'hotplug-ipv6.json'
-        $hpNames = @()
+        $hpEntriesInc = @()
         if (Test-Path -LiteralPath $hpFile) {
-            try { $hpNames = @(Get-Content -LiteralPath $hpFile -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { }
+            try { $hpEntriesInc = @(Get-Content -LiteralPath $hpFile -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { }
         }
-        foreach ($pa in (Get-PhysicalAdaptersAll)) {
-            $rec = if ($dnsBackup -and $dnsBackup.Dns) { @($dnsBackup.Dns | Where-Object { $_.Name -eq $pa.Name }) | Select-Object -First 1 } else { $null }
-            $shouldEnable = if ($rec -and $null -ne $rec.Ipv6Binding) { [bool]$rec.Ipv6Binding } else { $true }
-            if ($shouldEnable -or ($hpNames -contains $pa.Name)) {
+        $physNow = @(Get-PhysicalAdaptersAll)
+        if ($dnsBackup -and $dnsBackup.Dns) {
+            $v6Plan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsBackup.Dns) -CurrentAdapters $physNow -HotplugEntries $hpEntriesInc
+            foreach ($item in $v6Plan.ToRestore) {
+                if ((-not $item.HasIpv6State) -or $item.Ipv6Binding) {
+                    try { Enable-NetAdapterBinding -Name $item.CurrentAlias -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue } catch { }
+                }
+            }
+        }
+        else {
+            foreach ($pa in $physNow) {
                 try { Enable-NetAdapterBinding -Name $pa.Name -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue } catch { }
             }
         }
@@ -1515,28 +1478,21 @@ if ($applyExitCode -eq 0) {
 
     # ------------------------------------------------------------------ Enforce System Proxy Policy (AutoSystemProxy ON/OFF)
     if ($policy.AutoSystemProxy) {
-        Write-Step 'enforcing AutoSystemProxy = ON (v2rayN SysProxyType = 1, dynamic local proxy port)'
-        try {
-            $spRes = Set-GuardSystemProxyState -Enable $true -V2Root $V2rayNRoot -OnlyEnableWinInetIfCoreReady
-            if ($spRes.WinInetApplied) {
-                Write-Ok ('AutoSystemProxy = ON (ProxyEnable = 1, ' + $spRes.ProxyServer + ', compatible with chained/residential nodes)')
-            }
-            else {
-                Write-Warn ('proxy core not running right now; kept WinINET ProxyEnable = 0 to avoid dead proxy, and set v2rayN SysProxyType = 1 (will auto-enable ' + $spRes.ProxyServer + ' on launch)')
-            }
-        }
-        catch {
-            Write-Warn ('system proxy verification notice: ' + $_.Exception.Message)
+        Write-Step ('enforcing AutoSystemProxy = ON (scope=' + $ProxyScope + ', v2rayN SysProxyType = 1, dynamic local proxy port)')
+        $spRes = Set-GuardSystemProxyState -Enable $true -V2Root $V2rayNRoot -OnlyEnableWinInetIfCoreReady -Scope $ProxyScope -RootDir $Root
+        Write-GuardProxyResultSummary -ProxyRes $spRes
+        Add-ApplyStepRecord 'AutoSystemProxy' 'Unknown' ('ON(' + $spRes.ProxyServer + ')') ($spRes.WinInet.Status + '/v2=' + $spRes.V2rayN.Status) $spRes.OverallStatus $spRes.Summary
+        if ($spRes.OverallStatus -eq 'Failed' -or $spRes.OverallStatus -eq 'Partial') {
+            $applyErrors.Add('AutoSystemProxy enforcement (' + $spRes.OverallStatus + '): ' + $spRes.Summary)
         }
     }
     else {
-        Write-Step 'enforcing AutoSystemProxy = OFF (clearing WinINET system proxy and setting v2rayN SysProxyType = 0)'
-        try {
-            $spRes = Set-GuardSystemProxyState -Enable $false -V2Root $V2rayNRoot
-            Write-Ok ('AutoSystemProxy = OFF (ProxyEnable = 0, updated hives=' + $spRes.UpdatedHives + ', pure TUN mode)')
-        }
-        catch {
-            Write-Warn ('system proxy clear notice: ' + $_.Exception.Message)
+        Write-Step ('enforcing AutoSystemProxy = OFF (scope=' + $ProxyScope + ', clearing WinINET system proxy and setting v2rayN SysProxyType = 0)')
+        $spRes = Set-GuardSystemProxyState -Enable $false -V2Root $V2rayNRoot -Scope $ProxyScope -RootDir $Root
+        Write-GuardProxyResultSummary -ProxyRes $spRes
+        Add-ApplyStepRecord 'AutoSystemProxy' 'Unknown' 'OFF' ($spRes.WinInet.Status + '/v2=' + $spRes.V2rayN.Status) $spRes.OverallStatus $spRes.Summary
+        if ($spRes.OverallStatus -eq 'Failed' -or $spRes.OverallStatus -eq 'Partial') {
+            $applyErrors.Add('AutoSystemProxy clear (' + $spRes.OverallStatus + '): ' + $spRes.Summary)
         }
     }
 
@@ -1562,7 +1518,8 @@ if ($applyExitCode -eq 0) {
             }
         }
         else {
-            Write-Warn 'Keeping 30-minute AI-Guard-Test-Rollback safety timer armed because finalization had errors!'
+            $timerStill = Get-GuardRollbackTimerState
+            Write-Warn ('Keeping AI-Guard-Test-Rollback safety timer armed (' + $timerStill.Detail + ') because finalization had errors!')
         }
     }
 
@@ -1592,22 +1549,29 @@ if ($applyExitCode -eq 0) {
     Write-Host ''
     if ($applyErrors.Count -gt 0) {
         $applyExitCode = 5
-        Write-Host ('[FAILED] AI-Net-Guard v5.10.1 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
+        Write-Host ('[FAILED] AI-Net-Guard v5.10.2 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
         foreach ($ae in $applyErrors) { Write-Host ('  - ' + $ae) -ForegroundColor Red }
     }
     else {
         # Commit policy (persist last-good and mark PolicyCommitted=$true) ONLY after zero errors
         try {
             & $txCommitPolicy
-            Write-Host '[SUCCESS] AI-Net-Guard v5.10.1 configuration applied successfully.' -ForegroundColor Green
+            Add-ApplyStepRecord 'PolicyCommit' 'Staged' 'Committed' 'Committed' 'OK'
+            Write-Host '[SUCCESS] AI-Net-Guard v5.10.2 configuration applied successfully.' -ForegroundColor Green
         }
         catch {
             $applyExitCode = 5
-            Write-Host ('[FAILED] AI-Net-Guard v5.10.1 failed while committing last-good policy: ' + $_.Exception.Message) -ForegroundColor Red
+            Add-ApplyStepRecord 'PolicyCommit' 'Staged' 'Committed' 'Failed' 'Failed' $_.Exception.Message
+            Write-Host ('[FAILED] AI-Net-Guard v5.10.2 failed while committing last-good policy: ' + $_.Exception.Message) -ForegroundColor Red
         }
     }
 }
 }
+}
+try {
+    $jStatus = if ($applyExitCode -eq 0 -or $applyExitCode -eq -1) { 'Succeeded' } else { 'Failed' }
+    [void](Write-GuardApplyStepJournal -BackupDir $BackupDir -Steps $applyStepJournal.ToArray() -OverallStatus $jStatus -ExitCode $(if ($applyExitCode -eq -1) { 0 } else { $applyExitCode }))
+} catch { }
 $txState.ExitCode = $applyExitCode
 }
 if ($txResult -and $txResult.ErrorMessage) {

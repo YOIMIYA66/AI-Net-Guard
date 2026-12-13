@@ -1,80 +1,269 @@
 @echo off
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
-title AI-Net-Guard 紧急网络脱困自救工具 (Emergency Rescue)
+title AI-Net-Guard v5.10.2 应急网络恢复工具 (Emergency Rescue)
 
-:: 1. 检查并自动请求管理员权限 (UAC Elevation)
+:: Parse CLI arguments: [--mode quick|uninstall|reset] [--non-interactive] [--root <dir>] [--confirm-system-reset]
+set "RESCUE_MODE="
+set "NON_INTERACTIVE=0"
+set "CONFIRM_RESET=0"
+set "GUARD_ROOT=C:\AI-Net-Guard"
+
+:parse_args
+if "%~1"=="" goto args_done
+if /i "%~1"=="--mode" (
+    set "RESCUE_MODE=%~2"
+    shift
+    shift
+    goto parse_args
+)
+if /i "%~1"=="--root" (
+    set "GUARD_ROOT=%~2"
+    shift
+    shift
+    goto parse_args
+)
+if /i "%~1"=="--non-interactive" (
+    set "NON_INTERACTIVE=1"
+    shift
+    goto parse_args
+)
+if /i "%~1"=="--confirm-system-reset" (
+    set "CONFIRM_RESET=1"
+    shift
+    goto parse_args
+)
+shift
+goto parse_args
+
+:args_done
+
+:: 1. UAC Elevation check (preserve arguments when re-launching elevated)
 net session >nul 2>&1
 if %errorlevel% neq 0 (
-    echo [INFO] 正在请求管理员权限以解除网络封锁...
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
-    exit /b
+    if "%NON_INTERACTIVE%"=="1" (
+        echo [FAIL] Emergency-Rescue.bat requires Administrator elevation in non-interactive mode.
+        set "FINAL_RC=1"
+        goto :exit_with_code
+    )
+    echo [INFO] 正在请求管理员权限以执行应急网络恢复...
+    set "SELF_BAT=%~f0"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$a=@(); if($env:RESCUE_MODE){$a+=@('--mode',$env:RESCUE_MODE)}; if($env:GUARD_ROOT){$a+=@('--root',$env:GUARD_ROOT)}; if($env:CONFIRM_RESET -eq '1'){$a+='--confirm-system-reset'}; if($a.Count -gt 0){Start-Process -FilePath $env:SELF_BAT -ArgumentList $a -Verb RunAs}else{Start-Process -FilePath $env:SELF_BAT -Verb RunAs}"
+    exit /b %errorlevel%
 )
 
-color 0A
-echo ===============================================================================
-echo                AI-Net-Guard 极速应急网络脱困与防火墙一键解锁
-echo ===============================================================================
-echo.
-echo 正在执行底层安全重置，解除所有内核出站阻断并恢复 Windows 原生网络...
-echo.
+:: 2. Interactive mode selector when --mode not supplied
+if "%RESCUE_MODE%"=="" (
+    if "%NON_INTERACTIVE%"=="1" (
+        set "RESCUE_MODE=quick"
+    ) else (
+        echo ===============================================================================
+        echo              AI-Net-Guard v5.10.2 分级应急网络恢复工具
+        echo ===============================================================================
+        echo.
+        echo 请选择恢复模式（所有模式均保留用户原有防火墙入站默认策略，绝不强制开放入站）：
+        echo.
+        echo   [1] 快速恢复联网（推荐）
+        echo       仅撤销 AI-Net-Guard 造成的出站阻断、AI-Guard 规则/NRPT 与代理变更；
+        echo       按基线还原 DNS/IPv6，保留全部原始备份与恢复元数据，不执行 Winsock 重置。
+        echo.
+        echo   [2] 完整卸载并按原始基线恢复（09-rollback.ps1）
+        echo       按安装前备份完整恢复防火墙、DNS、IPv6、浏览器策略与计划任务。
+        echo.
+        echo   [3] 系统网络重置（需二次输入 RESET 确认）
+        echo       将物理网卡 DNS 重置为 DHCP、重新启用 IPv6、重置解析注册表并执行 Winsock
+        echo       重置（可能影响非本项目配置，且可能需要重启 Windows）。
+        echo.
+        echo   [0] 取消退出
+        echo.
+        set /p "USER_CHOICE=请输入数字 [1/2/3/0] (默认 1): "
+        if "!USER_CHOICE!"=="" set "USER_CHOICE=1"
+        if "!USER_CHOICE!"=="0" (
+            echo 已取消操作。
+            set "FINAL_RC=0"
+            goto :exit_with_code
+        )
+        if "!USER_CHOICE!"=="1" set "RESCUE_MODE=quick"
+        if "!USER_CHOICE!"=="2" set "RESCUE_MODE=uninstall"
+        if "!USER_CHOICE!"=="3" set "RESCUE_MODE=reset"
+        if "!RESCUE_MODE!"=="" (
+            echo [FAIL] 无效输入: !USER_CHOICE!
+            pause
+            set "FINAL_RC=1"
+            goto :exit_with_code
+        )
+    )
+)
 
-:: 2. 终止任何守护进程与注销计划任务
-echo [1/8] 清理后台自愈计划任务与守护进程...
-schtasks /Delete /TN "AI-Guard-Mode-Event" /F >nul 2>&1
-schtasks /Delete /TN "AI-Guard-Mode-Watcher" /F >nul 2>&1
-schtasks /Delete /TN "AI-Guard-Mode-Fallback" /F >nul 2>&1
-schtasks /Delete /TN "AI-Guard-Test-Rollback" /F >nul 2>&1
-schtasks /Delete /TN "AI-Guard-Boot-Guard" /F >nul 2>&1
-powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*watchdog.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+:: Normalize mode name for PowerShell script
+set "PS_MODE=Quick"
+if /i "%RESCUE_MODE%"=="quick" set "PS_MODE=Quick"
+if /i "%RESCUE_MODE%"=="uninstall" set "PS_MODE=Uninstall"
+if /i "%RESCUE_MODE%"=="reset" set "PS_MODE=SystemReset"
+if /i "%RESCUE_MODE%"=="systemreset" set "PS_MODE=SystemReset"
 
-:: 3. 强制重置 Windows 防火墙为原生全放行 (Allow)
-echo [2/8] 恢复 Windows 防火墙出站全放行 (Default Outbound: Allow)...
-netsh advfirewall firewall delete rule name="AI-Guard-Allow-TUN-Xray" >nul 2>&1
-netsh advfirewall set allprofiles state off >nul 2>&1
-netsh advfirewall set allprofiles firewallpolicy allowinbound,allowoutbound >nul 2>&1
-netsh advfirewall set allprofiles state on >nul 2>&1
+:: 3. Prefer structured scripts\19-emergency-rescue.ps1 when available (local dir or C:\AI-Net-Guard)
+set "RESCUE_PS="
+if exist "%~dp0scripts\19-emergency-rescue.ps1" set "RESCUE_PS=%~dp0scripts\19-emergency-rescue.ps1"
+if "!RESCUE_PS!"=="" if exist "%GUARD_ROOT%\scripts\19-emergency-rescue.ps1" set "RESCUE_PS=%GUARD_ROOT%\scripts\19-emergency-rescue.ps1"
 
-:: 4. 删除所有 AI-Guard 防火墙规则与 NRPT 规则
-echo [3/8] 移除所有 AI-Guard 防火墙拦截规则与 NRPT 规则...
-powershell -NoProfile -Command "Get-NetFirewallRule -DisplayName '*AI-Guard*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue" >nul 2>&1
-powershell -NoProfile -Command "Get-NetFirewallRule -Name '*AI-Guard*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue" >nul 2>&1
-powershell -NoProfile -Command "Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -like '*AI-Guard*' -or $_.Namespace -eq '.' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue" >nul 2>&1
+if not "!RESCUE_PS!"=="" (
+    set "PS_EXTRA="
+    if "%NON_INTERACTIVE%"=="1" set "PS_EXTRA=!PS_EXTRA! -NonInteractive"
+    if "%CONFIRM_RESET%"=="1" set "PS_EXTRA=!PS_EXTRA! -ConfirmSystemReset"
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "!RESCUE_PS!" -Mode "!PS_MODE!" -Root "%GUARD_ROOT%" !PS_EXTRA!
+    set "FINAL_RC=!errorlevel!"
+    if "%NON_INTERACTIVE%"=="0" (
+        echo.
+        pause
+    )
+    goto :exit_with_code
+)
 
-:: 5. 恢复所有物理网卡为 DHCP 自动获取 DNS 并重新启用 IPv6
-echo [4/8] 重置网卡 DNS 为自动获取 (DHCP) 并重新启用 IPv6...
-powershell -NoProfile -Command "Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceDescription -notmatch '(?i)Wintun|sing-tun' } | ForEach-Object { try { Set-DnsClientServerAddress -InterfaceAlias $_.Name -ResetServerAddresses -ErrorAction SilentlyContinue } catch {}; try { Enable-NetAdapterBinding -Name $_.Name -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue } catch {} }" >nul 2>&1
+:: 4. Standalone offline fallback (when Emergency-Rescue.bat was downloaded without scripts\)
+echo [INFO] 未检测到 scripts\19-emergency-rescue.ps1，使用离线内置恢复路径 (Mode=%PS_MODE%)...
 
-:: 6. 清理注册表组策略 (LLMNR / SMHNR / Tcpip6 / NTP / WinINET Proxy)
-echo [5/8] 清除注册表解析策略并重置系统代理与时间服务...
-reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" /v EnableMulticast /f >nul 2>&1
-reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" /v DisableSmartNameResolution /f >nul 2>&1
-reg delete "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters" /v DisabledComponents /f >nul 2>&1
-reg add "HKLM\SYSTEM\CurrentControlSet\Services\W32Time\Parameters" /v NtpServer /t REG_SZ /d "time.windows.com,0x9" /f >nul 2>&1
-reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v ProxyEnable /t REG_DWORD /d 0 /f >nul 2>&1
-netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 35 4 >nul 2>&1
+if /i "%PS_MODE%"=="Uninstall" (
+    if exist "%GUARD_ROOT%\scripts\09-rollback.ps1" (
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%GUARD_ROOT%\scripts\09-rollback.ps1" -Root "%GUARD_ROOT%"
+        set "FINAL_RC=!errorlevel!"
+        if "%NON_INTERACTIVE%"=="0" pause
+        goto :exit_with_code
+    )
+    echo [FAIL] 找不到 %GUARD_ROOT%\scripts\09-rollback.ps1，无法执行完整基线卸载。请改选模式 [1] 快速恢复联网。
+    if "%NON_INTERACTIVE%"=="0" pause
+    set "FINAL_RC=1"
+    goto :exit_with_code
+)
 
-:: 7. 清理本地策略与状态元数据，重置目录 ACL
-echo [6/8] 清理本地策略缓存并恢复目录权限...
-if exist "C:\AI-Net-Guard\backup\guard-policy.json" del /f /q "C:\AI-Net-Guard\backup\guard-policy.json" >nul 2>&1
-if exist "C:\AI-Net-Guard\backup\guard-policy.last-good.json" del /f /q "C:\AI-Net-Guard\backup\guard-policy.last-good.json" >nul 2>&1
-if exist "C:\AI-Net-Guard\backup\protected-lock.flag" del /f /q "C:\AI-Net-Guard\backup\protected-lock.flag" >nul 2>&1
-if exist "C:\AI-Net-Guard\backup\mode-state.json" del /f /q "C:\AI-Net-Guard\backup\mode-state.json" >nul 2>&1
-if exist "C:\AI-Net-Guard\backup\node-sync.meta" del /f /q "C:\AI-Net-Guard\backup\node-sync.meta" >nul 2>&1
-if exist "C:\AI-Net-Guard\backup\cn-rule.sig" del /f /q "C:\AI-Net-Guard\backup\cn-rule.sig" >nul 2>&1
-if exist "C:\AI-Net-Guard" icacls "C:\AI-Net-Guard" /reset /T /C /Q >nul 2>&1
+if /i "%PS_MODE%"=="SystemReset" (
+    if "%CONFIRM_RESET%"=="0" (
+        if "%NON_INTERACTIVE%"=="1" (
+            echo [FAIL] SystemReset requires --confirm-system-reset in non-interactive mode.
+            set "FINAL_RC=1"
+            goto :exit_with_code
+        )
+        echo.
+        echo [警告] 系统网络重置将把所有物理网卡 DNS 重置为 DHCP、重新启用 IPv6 并执行 netsh winsock reset（可能需要重启）。
+        echo        原防火墙默认入站策略将保持不变。
+        set /p "RST_ANS=输入 RESET 确认执行，其它任意输入取消: "
+        if not "!RST_ANS!"=="RESET" (
+            echo 已取消系统网络重置。
+            pause
+            set "FINAL_RC=1"
+            goto :exit_with_code
+        )
+    )
+)
 
-:: 8. 刷新 Winsock 与 DNS 缓存
-echo [7/8] 刷新 Windows DNS 缓存与 Winsock 协议栈...
+set "REQ_FAIL=0"
+set "REQ_OK=0"
+
+echo [1/6] 清理 AI-Guard 计划任务...
+set "TASK_ERR=0"
+for %%T in (AI-Guard-Mode-Event AI-Guard-Mode-Watcher AI-Guard-Mode-Fallback AI-Guard-Test-Rollback AI-Guard-Boot-Guard) do (
+    schtasks /Query /TN "%%T" >nul 2>&1
+    if !errorlevel! equ 0 (
+        schtasks /Delete /TN "%%T" /F >nul 2>&1
+        if !errorlevel! neq 0 (
+            echo   [FAIL] 无法删除计划任务 %%T
+            set "TASK_ERR=1"
+        ) else (
+            echo   [OK] 已删除计划任务 %%T
+        )
+    )
+)
+if "!TASK_ERR!"=="0" (set /a REQ_OK+=1) else (set /a REQ_FAIL+=1)
+
+echo [2/6] 仅恢复防火墙默认出站放行（保留原入站策略）并删除 AI-Guard 规则...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Allow; $r=@(Get-NetFirewallRule -DisplayName '*AI-Guard*' -ErrorAction SilentlyContinue)+@(Get-NetFirewallRule -Name '*AI-Guard*' -ErrorAction SilentlyContinue)|Select-Object -Unique; if($r.Count -gt 0){$r|Remove-NetFirewallRule -ErrorAction Stop}"
+if !errorlevel! equ 0 (
+    echo   [OK] 已恢复 DefaultOutboundAction=Allow（原入站策略未修改）并清理 AI-Guard 规则
+    set /a REQ_OK+=1
+) else (
+    echo   [FAIL] 防火墙出站恢复或规则清理失败
+    set /a REQ_FAIL+=1
+)
+
+echo [3/6] 仅清理 AI-Guard NRPT 规则...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $n=@(Get-DnsClientNrptRule -ErrorAction SilentlyContinue|Where-Object{$_.Comment -like '*AI-Guard*'}); if($n.Count -gt 0){$n|Remove-DnsClientNrptRule -Force -ErrorAction Stop}"
+if !errorlevel! equ 0 (
+    echo   [OK] AI-Guard NRPT 规则已清理
+    set /a REQ_OK+=1
+) else (
+    echo   [FAIL] 清理 AI-Guard NRPT 规则失败
+    set /a REQ_FAIL+=1
+)
+
+echo [4/6] 恢复受影响的物理网卡 DNS 与系统代理...
+if /i "%PS_MODE%"=="SystemReset" (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; Get-NetAdapter -ErrorAction SilentlyContinue|Where-Object{$_.Status -ne 'Not Present' -and $_.InterfaceDescription -notmatch '(?i)Wintun|sing-tun|Mihomo|Loopback'}|ForEach-Object{Set-DnsClientServerAddress -InterfaceAlias $_.Name -ResetServerAddresses -ErrorAction Stop; Enable-NetAdapterBinding -Name $_.Name -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue}"
+) else (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $g=@('223.5.5.5','223.6.6.6','1.1.1.1'); Get-NetAdapter -ErrorAction SilentlyContinue|Where-Object{$_.Status -ne 'Not Present' -and $_.InterfaceDescription -notmatch '(?i)Wintun|sing-tun|Mihomo|Loopback'}|ForEach-Object{$d=@((Get-DnsClientServerAddress -InterfaceAlias $_.Name -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses|Where-Object{$_}); if($d.Count -gt 0 -and (@($d|Where-Object{$g -notcontains $_}).Count -eq 0)){Set-DnsClientServerAddress -InterfaceAlias $_.Name -ResetServerAddresses -ErrorAction Stop}}"
+)
+if !errorlevel! equ 0 (
+    echo   [OK] 物理网卡 DNS 处理完成
+    set /a REQ_OK+=1
+) else (
+    echo   [FAIL] 物理网卡 DNS 恢复失败
+    set /a REQ_FAIL+=1
+)
+
+:: Clear current-user loopback proxy only (preserve custom non-loopback corporate proxy)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$k='HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'; $p=Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue; if($p -and $p.ProxyEnable -eq 1 -and ([string]$p.ProxyServer -match '(127\.0\.0\.1|localhost):\d+')){Set-ItemProperty -LiteralPath $k -Name 'ProxyEnable' -Value 0 -Type DWord -ErrorAction Stop}"
+if !errorlevel! equ 0 (
+    echo   [OK] 当前用户本地回环代理检查/清理完成（保留自定义非回环代理）
+    set /a REQ_OK+=1
+) else (
+    echo   [FAIL] 系统代理清理失败
+    set /a REQ_FAIL+=1
+)
+
+echo [5/6] 刷新 DNS 缓存（保留 %GUARD_ROOT%\backup 原始备份与恢复元数据）...
 ipconfig /flushdns >nul 2>&1
-netsh winsock reset >nul 2>&1
+if /i "%PS_MODE%"=="SystemReset" (
+    reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" /v EnableMulticast /f >nul 2>&1
+    reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" /v DisableSmartNameResolution /f >nul 2>&1
+    reg delete "HKLM\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters" /v DisableSmartNameResolution /f >nul 2>&1
+    reg delete "HKLM\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters" /v EnableMDNS /f >nul 2>&1
+    reg delete "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters" /v DisabledComponents /f >nul 2>&1
+    netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 35 4 >nul 2>&1
+    netsh winsock reset
+    if !errorlevel! neq 0 set /a REQ_FAIL+=1
+)
 
-echo [8/8] 验证系统网络连通性...
+echo [6/6] 分项验证本地恢复状态与外部连通性...
+set "LOCAL_OK=0"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$bad=@(Get-NetFirewallProfile|Where-Object{$_.DefaultOutboundAction -eq 'Block'}); if($bad.Count -gt 0){exit 1}else{exit 0}"
+if !errorlevel! equ 0 set "LOCAL_OK=1"
+
+set "EXT_OK=0"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "try{$r=[Net.HttpWebRequest]::Create('https://www.baidu.com');$r.Proxy=$null;$r.Timeout=4000;$rs=$r.GetResponse();$rs.Close();exit 0}catch{exit 1}"
+if !errorlevel! equ 0 set "EXT_OK=1"
+
 echo.
-echo ===============================================================================
-echo [SUCCESS] 应急脱困完成！所有防火墙阻断已解除，系统已恢复原生网络状态。
-echo ===============================================================================
-echo.
-echo 提示：当前电脑网络已完全恢复正常。你可以重新打开 AI-Net-Guard 重新部署。
-echo.
-pause
+if !REQ_FAIL! gtr 0 (
+    if !REQ_OK! gtr 0 (
+        echo [PARTIAL_RECOVERY] 部分恢复：有 !REQ_FAIL! 项必要步骤失败，原始备份已保留在 %GUARD_ROOT%\backup，请排查后重试。
+        set "FINAL_RC=2"
+    ) else (
+        echo [FAILED] 恢复失败：关键步骤均未成功，原始备份已保留在 %GUARD_ROOT%\backup。
+        set "FINAL_RC=1"
+    )
+) else if "!LOCAL_OK!"=="0" (
+    echo [PARTIAL_RECOVERY] 本地防火墙仍有出站拦截未解除，原始备份已保留在 %GUARD_ROOT%\backup，请重试。
+    set "FINAL_RC=2"
+) else if "!EXT_OK!"=="1" (
+    echo [RECOVERED] 本地恢复已验证，且外部网络连通性已确认。原始备份已保留在 %GUARD_ROOT%\backup。
+    set "FINAL_RC=0"
+) else (
+    echo [RECOVERED_CONNECTIVITY_UNCONFIRMED] 本地防护拦截已解除，但外网连通性未确认（可能是物理网络或上游服务不可达）。
+    set "FINAL_RC=10"
+)
+
+if "%NON_INTERACTIVE%"=="0" (
+    echo.
+    pause
+)
+:exit_with_code
+endlocal & exit /b %FINAL_RC%

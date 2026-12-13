@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.RegularExpressions;
@@ -19,6 +21,8 @@ namespace AiNetGuard.Gui.Services
         public string InstallRoot { get; set; }
         public bool InstallScriptsPresent { get; set; }
         public bool BaselineExists { get; set; }
+        public string BaselineState { get; set; } = "NotInstalled";
+        public string BaselineSummary { get; set; } = "";
         public bool IsDeployed { get; set; }
         public bool ProfilesAllBlock { get; set; }
 
@@ -48,6 +52,8 @@ namespace AiNetGuard.Gui.Services
 
         public bool ZeroResidentTaskReady { get; set; }
         public bool PendingTestRollbackTask { get; set; }
+        public DateTime? PendingRollbackExpiresAt { get; set; }
+        public int LastApplyFailedSteps { get; set; }
         public bool AclLocked { get; set; }
 
         public bool SystemProxyEnabled { get; set; }
@@ -159,7 +165,7 @@ namespace AiNetGuard.Gui.Services
             };
 
             snap.InstallScriptsPresent = File.Exists(Path.Combine(installRoot, "07-mode.ps1")) || File.Exists(Path.Combine(installRoot, "scripts", "07-mode.ps1"));
-            snap.BaselineExists = File.Exists(Path.Combine(installRoot, @"backup\baseline.json"));
+            ProbeBaselineAndJournal(installRoot, snap);
 
             // 1. Discover v2rayN
             string savedPolicyV2 = "";
@@ -215,12 +221,17 @@ namespace AiNetGuard.Gui.Services
             // 5. DNS policy (LLMNR, SMHNR, NRPT), IPv4 precedence, NTP
             ProbeRegistryPolicies(snap);
 
-            // 6. Scheduled tasks (fast System32\Tasks check with fallback)
+            // 6. Scheduled tasks (fast System32\Tasks check with expiry readback)
             string sysTasksDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "Tasks");
             snap.ZeroResidentTaskReady =
                 File.Exists(Path.Combine(sysTasksDir, "AI-Guard-Mode-Event")) ||
                 File.Exists(Path.Combine(sysTasksDir, "AI-Guard-Mode-Watcher"));
-            snap.PendingTestRollbackTask = File.Exists(Path.Combine(sysTasksDir, "AI-Guard-Test-Rollback"));
+            string rbTaskFile = Path.Combine(sysTasksDir, "AI-Guard-Test-Rollback");
+            snap.PendingTestRollbackTask = File.Exists(rbTaskFile);
+            if (snap.PendingTestRollbackTask)
+            {
+                snap.PendingRollbackExpiresAt = TryReadTaskStartBoundary(rbTaskFile);
+            }
 
             // 7. Install directory ACL check
             snap.AclLocked = Directory.Exists(installRoot) && CheckInstallDirectoryLocked(installRoot);
@@ -595,6 +606,121 @@ namespace AiNetGuard.Gui.Services
                 }
             }
             catch { }
+        }
+
+        private static void ProbeBaselineAndJournal(string installRoot, LiveSystemSnapshot snap)
+        {
+            string backupDir = Path.Combine(installRoot, "backup");
+            string bf = Path.Combine(backupDir, "baseline.json");
+            snap.BaselineExists = File.Exists(bf);
+
+            bool hasPolicyMarker = File.Exists(Path.Combine(backupDir, "guard-policy.json")) ||
+                                   File.Exists(Path.Combine(backupDir, "guard-policy.last-good.json"));
+
+            if (!snap.BaselineExists)
+            {
+                snap.BaselineState = hasPolicyMarker ? "Corrupted" : "NotInstalled";
+                snap.BaselineSummary = hasPolicyMarker ? "baseline.json missing on deployed host" : "Not installed";
+            }
+            else
+            {
+                try
+                {
+                    string rawBaseline = File.ReadAllText(bf, System.Text.Encoding.UTF8).TrimStart('\uFEFF');
+                    BaselineManifestDto manifest = ParseBaselineManifest(System.Text.Encoding.UTF8.GetBytes(rawBaseline));
+                    string dnsPath = manifest?.Dns ?? "";
+                    string fwPath = manifest?.Firewall ?? "";
+                    string allowPath = manifest?.AllowRules ?? "";
+
+                    bool dnsRecorded = !string.IsNullOrWhiteSpace(dnsPath);
+                    bool fwRecorded = !string.IsNullOrWhiteSpace(fwPath);
+                    bool allowRecorded = !string.IsNullOrWhiteSpace(allowPath);
+
+                    bool dnsOk = dnsRecorded && File.Exists(dnsPath) && new FileInfo(dnsPath).Length > 0;
+                    bool fwOk = fwRecorded && File.Exists(fwPath) && new FileInfo(fwPath).Length > 0;
+                    bool allowOk = !allowRecorded || (File.Exists(allowPath) && new FileInfo(allowPath).Length > 0);
+
+                    if ((dnsRecorded && !dnsOk) || (fwRecorded && !fwOk) || !allowOk)
+                    {
+                        var miss = new List<string>();
+                        if (dnsRecorded && !dnsOk) miss.Add("Dns");
+                        if (fwRecorded && !fwOk) miss.Add("Firewall");
+                        if (!allowOk) miss.Add("AllowRules");
+                        snap.BaselineState = "Corrupted";
+                        snap.BaselineSummary = "missing/corrupt: " + string.Join(", ", miss);
+                    }
+                    else if (dnsOk && fwOk)
+                    {
+                        snap.BaselineState = "Intact";
+                        snap.BaselineSummary = "Intact";
+                    }
+                    else if (dnsOk || fwOk)
+                    {
+                        snap.BaselineState = "InstallInterrupted";
+                        snap.BaselineSummary = dnsOk ? "DNS only (Firewall pending)" : "Firewall only (DNS pending)";
+                    }
+                    else
+                    {
+                        snap.BaselineState = "Corrupted";
+                        snap.BaselineSummary = "Empty baseline.json";
+                    }
+                }
+                catch
+                {
+                    snap.BaselineState = "Corrupted";
+                    snap.BaselineSummary = "Unreadable baseline.json";
+                }
+            }
+
+            try
+            {
+                string jPath = Path.Combine(backupDir, "last-apply-steps.json");
+                if (File.Exists(jPath))
+                {
+                    string jRaw = File.ReadAllText(jPath, System.Text.Encoding.UTF8);
+                    snap.LastApplyFailedSteps = Regex.Matches(jRaw, "\"Status\"\\s*:\\s*\"Failed\"", RegexOptions.IgnoreCase).Count;
+                }
+            }
+            catch { }
+        }
+
+        [DataContract]
+        private sealed class BaselineManifestDto
+        {
+            [DataMember(Name = "Dns")]
+            public string Dns { get; set; }
+
+            [DataMember(Name = "Firewall")]
+            public string Firewall { get; set; }
+
+            [DataMember(Name = "AllowRules")]
+            public string AllowRules { get; set; }
+        }
+
+        private static BaselineManifestDto ParseBaselineManifest(byte[] utf8Bytes)
+        {
+            if (utf8Bytes == null || utf8Bytes.Length == 0) return null;
+            using (var ms = new MemoryStream(utf8Bytes))
+            {
+                var ser = new DataContractJsonSerializer(typeof(BaselineManifestDto));
+                return ser.ReadObject(ms) as BaselineManifestDto;
+            }
+        }
+
+        private static DateTime? TryReadTaskStartBoundary(string taskXmlPath)
+        {
+            try
+            {
+                if (!File.Exists(taskXmlPath)) return null;
+                string xml = File.ReadAllText(taskXmlPath);
+                Match m = Regex.Match(xml, @"<StartBoundary>([^<]+)</StartBoundary>", RegexOptions.IgnoreCase);
+                if (m.Success && DateTime.TryParse(m.Groups[1].Value.Trim(), out DateTime dt))
+                {
+                    return dt;
+                }
+            }
+            catch { }
+            return null;
         }
 
         private static bool CheckInstallDirectoryLocked(string installRoot)

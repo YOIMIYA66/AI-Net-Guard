@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.1 - step 1: DNS, IPv6/IPv4-precedence, SMHNR, and NTP hardening.
+    AI-Net-Guard v5.10.2 - step 1: DNS, IPv6/IPv4-precedence, SMHNR, and NTP hardening.
 
 .DESCRIPTION
     Prepares Windows networking for the v5.1 static guard:
@@ -61,6 +61,16 @@ if (-not $libBrowserPolicy) {
 }
 . $libBrowserPolicy
 
+$libRecoveryDns = ''
+foreach ($cand in @((Join-Path $PSScriptRoot 'lib-guard-recovery.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-guard-recovery.ps1'), (Join-Path $Root 'lib-guard-recovery.ps1'))) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libRecoveryDns = $cand; break }
+}
+if (-not $libRecoveryDns) {
+    Write-Host 'ERROR: lib-guard-recovery.ps1 not found; refusing to mutate baseline without integrity checks.' -ForegroundColor Red
+    exit 1
+}
+. $libRecoveryDns
+
 function Assert-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $p = New-Object Security.Principal.WindowsPrincipal($id)
@@ -94,21 +104,27 @@ if (($UseNrpt -or $DnsServer -notin @('223.5.5.5', '223.6.6.6')) -and -not $tunU
     Write-Host 'WARNING: TUN not up, -Force given; foreign resolver will be unreachable until TUN starts.' -ForegroundColor Yellow
 }
 
-# 2) Never overwrite the first baseline: a second run must not make rollback
-#    restore the hardened state instead of the original one.
+# 2) Never overwrite the first baseline, and refuse to treat a corrupted baseline as fresh install.
 $BackupDir = Join-Path $Root 'backup'
 New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
 $BaselineFile = Join-Path $BackupDir 'baseline.json'
-$baseline = $null
-if (Test-Path -LiteralPath $BaselineFile) {
-    try { $baseline = Get-Content -LiteralPath $BaselineFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+$baselineState = Get-GuardBaselineState -BackupDir $BackupDir
+if ($baselineState.Status -eq 'Corrupted') {
+    Write-Host ('ERROR: ' + $baselineState.Summary) -ForegroundColor Red
+    foreach ($be in $baselineState.Errors) { Write-Host ('       ' + $be) -ForegroundColor Red }
+    if ($baselineState.CandidateFiles.Dns.Count -gt 0) {
+        Write-Host ('       Candidate DNS backups found (not auto-adopted): ' + ($baselineState.CandidateFiles.Dns -join ', ')) -ForegroundColor Yellow
+    }
+    Write-Host '       Refusing to overwrite baseline.json or treat this host as a fresh install.' -ForegroundColor Red
+    exit 6
 }
-if ($baseline -and $baseline.Dns -and -not $Force) {
+if ($baselineState.HasDns -and -not $Force) {
     Write-Host 'ERROR: a DNS baseline already exists (AI-Guard was applied before).' -ForegroundColor Red
     Write-Host ('       ' + $BaselineFile) -ForegroundColor DarkGray
     Write-Host '       Run 09-rollback.ps1 first, or pass -Force to re-apply without touching the baseline.' -ForegroundColor Red
     exit 1
 }
+$batchIdForDns = if ($baselineState.BatchId) { $baselineState.BatchId } else { $stamp + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8)) }
 
 $BackupFile = Join-Path $BackupDir ('dns-' + $stamp + '.json')
 
@@ -208,7 +224,8 @@ $browserPolicyBackup = New-GuardBrowserPolicyBackupEntries -Root $Root
 $chromePrivacyBackup = New-GuardChromePrivacyBackupEntries -Root $Root
 
 $backup = [pscustomobject]@{
-    Version                    = '5.7'
+    Version                    = '5.10.2'
+    BatchId                    = $batchIdForDns
     SchemaVersion              = Get-GuardBrowserPolicySchemaVersion
     Created                    = (Get-Date).ToString('o')
     Dns                        = $dnsBackup
@@ -228,20 +245,13 @@ $backup = [pscustomobject]@{
     ChromeDohMode              = $chromeDohBackup
     EdgeDohMode                = $edgeDohBackup
 }
-$backup | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $BackupFile -Encoding UTF8
+Write-GuardUtf8NoBomAtomic -Path $BackupFile -Content (($backup | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
 Write-Host ('    backup: ' + $BackupFile) -ForegroundColor DarkGray
 
-# first baseline wins; later -Force re-runs keep the original rollback target
-if (-not $baseline) {
-    [pscustomobject]@{
-        Created = (Get-Date).ToString('o')
-        Dns     = $BackupFile
-    } | ConvertTo-Json | Set-Content -LiteralPath $BaselineFile -Encoding UTF8
-    Write-Host ('    baseline: ' + $BaselineFile) -ForegroundColor DarkGray
-}
-elseif (-not $baseline.Dns) {
-    $baseline | Add-Member -NotePropertyName Dns -NotePropertyValue $BackupFile -Force
-    $baseline | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $BaselineFile -Encoding UTF8
+# first intact baseline wins; later -Force re-runs keep the original rollback target
+$regDns = Register-GuardBaselineComponent -BackupDir $BackupDir -Component 'Dns' -FilePath $BackupFile -BatchId $batchIdForDns
+if ($regDns.Updated) {
+    Write-Host ('    baseline: ' + $BaselineFile + ' (batch=' + $regDns.BatchId + ')') -ForegroundColor DarkGray
 }
 
 # ------------------------------------------------------------------ 1. DoH / NRPT (opt-in)

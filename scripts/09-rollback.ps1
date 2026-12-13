@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.10.1 - rollback & baseline restore (100% thorough uninstaller)
+# AI-Net-Guard v5.10.2 - rollback & baseline restore (100% thorough uninstaller)
 [CmdletBinding()]
 param(
     [string]$Root = 'C:\AI-Net-Guard',
@@ -24,7 +24,7 @@ function Log ($msg) {
 }
 
 $DohServer = '223.5.5.5'
-Log ('AI-Net-Guard v5.10.1 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
+Log ('AI-Net-Guard v5.10.2 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
 Log ('user: ' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
 
 # ------------------------------------------------------------------ admin check
@@ -50,7 +50,19 @@ if (-not $libBrowserRb) {
 }
 . $libBrowserRb
 
+$libRecoveryRb = ''
+foreach ($cand in @((Join-Path $PSScriptRoot 'lib-guard-recovery.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-guard-recovery.ps1'), (Join-Path $Root 'lib-guard-recovery.ps1'))) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { $libRecoveryRb = $cand; break }
+}
+if (-not $libRecoveryRb) {
+    Log 'ERROR: lib-guard-recovery.ps1 missing - refusing to run rollback without baseline integrity and GUID restoration helpers'
+    exit 2
+}
+. $libRecoveryRb
+
 $rollbackErrors = New-Object System.Collections.Generic.List[string]
+$pendingActions = New-Object System.Collections.Generic.List[string]
+$adapterSummary = [pscustomobject]@{ Restored = 0; DisconnectedPending = 0; NeedsConfirmation = 0 }
 $rbWriteLock = $null
 if (Get-Command Enter-GuardWriteLock -ErrorAction SilentlyContinue) {
     $rbWriteLock = Enter-GuardWriteLock -TimeoutMs 120000
@@ -95,38 +107,24 @@ try {
 }
 catch { }
 
-# ------------------------------------------------------------------ baseline discovery
-function Get-Baseline {
-    $b = $null
-    $bf = Join-Path $BackupDir 'baseline.json'
-    if (Test-Path -LiteralPath $bf) {
-        try {
-            $rawB = [System.IO.File]::ReadAllText($bf, [System.Text.Encoding]::UTF8)
-            $b = $rawB | ConvertFrom-Json
-        }
-        catch {
-            try { $b = Get-Content -LiteralPath $bf -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
-        }
+# ------------------------------------------------------------------ baseline discovery (unified integrity check, no cross-batch mixing)
+$baselineState = Get-GuardBaselineState -BackupDir $BackupDir -GuardActiveHint
+Log ('baseline state: ' + $baselineState.Status + ' (' + $baselineState.Summary + ')')
+foreach ($bw in $baselineState.Warnings) { Log ('WARNING: ' + $bw) }
+foreach ($be in $baselineState.Errors) { Log ('ERROR: ' + $be) }
+if ($baselineState.Status -eq 'Corrupted') {
+    if ($baselineState.CandidateFiles.Firewall.Count -gt 0 -and (-not $baselineState.HasFirewall)) {
+        Log ('NOTE: unverified firewall candidate(s) found (not auto-adopted across batches): ' + ($baselineState.CandidateFiles.Firewall -join ', '))
     }
-    if (-not $b) {
-        Log 'baseline.json missing, falling back to oldest backup files'
-        $b = [pscustomobject]@{ Firewall = $null; AllowRules = $null; Dns = $null }
+    if ($baselineState.CandidateFiles.Dns.Count -gt 0 -and (-not $baselineState.HasDns)) {
+        Log ('NOTE: unverified DNS candidate(s) found (not auto-adopted across batches): ' + ($baselineState.CandidateFiles.Dns -join ', '))
     }
-    if (-not $b.Firewall) {
-        $wfw = Get-ChildItem -Path $BackupDir -Filter 'firewall-before-*.wfw' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -First 1
-        if ($wfw) { $b | Add-Member -NotePropertyName Firewall -NotePropertyValue $wfw.FullName -Force }
-    }
-    if (-not $b.AllowRules) {
-        $json = Get-ChildItem -Path $BackupDir -Filter 'disabled-outbound-allow-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -First 1
-        if ($json) { $b | Add-Member -NotePropertyName AllowRules -NotePropertyValue $json.FullName -Force }
-    }
-    if (-not $b.Dns) {
-        $dns = Get-ChildItem -Path $BackupDir -Filter 'dns-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -First 1
-        if ($dns) { $b | Add-Member -NotePropertyName Dns -NotePropertyValue $dns.FullName -Force }
-    }
-    $b
 }
-$baseline = Get-Baseline
+$baseline = [pscustomobject]@{
+    Firewall   = $baselineState.FirewallPath
+    AllowRules = $baselineState.AllowRulesPath
+    Dns        = $baselineState.DnsPath
+}
 
 # ------------------------------------------------------------------ 1. firewall restoration
 $fwImported = $false
@@ -278,8 +276,10 @@ foreach ($srv in $dohCleanups) {
     }
 }
 
-# ------------------------------------------------------------------ 3. DNS restoration
+# ------------------------------------------------------------------ 3 & 4. DNS & IPv6 restoration (by InterfaceGuid first; no DHCP clobber on corrupted DNS baseline)
 $dnsBackup = $null
+$dnsCompState = $baselineState.Components['Dns']
+$dnsBaselineBroken = [bool]($dnsCompState.RecordedPath -and ($dnsCompState.Status -ne 'Present'))
 if ($baseline.Dns -and (Test-Path -LiteralPath $baseline.Dns)) {
     Log ('reading DNS backup from ' + (Split-Path -Leaf $baseline.Dns))
     try {
@@ -292,82 +292,115 @@ if ($baseline.Dns -and (Test-Path -LiteralPath $baseline.Dns)) {
             $dnsBackup = $rawDns | ConvertFrom-Json
         }
         catch {
+            $dnsBaselineBroken = $true
             $rollbackErrors.Add('reading DNS backup failed: ' + $_.Exception.Message)
             Log ('ERROR reading DNS backup: ' + $_.Exception.Message)
         }
     }
 }
 
-if ($dnsBackup -and $dnsBackup.Dns) {
-    foreach ($d in @($dnsBackup.Dns)) {
-        try {
-            $exists = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $d.Name }
-            if (-not $exists) { continue }
-            if ($d.WasStatic -and @($d.Ipv4Servers).Count -gt 0) {
-                Set-DnsClientServerAddress -InterfaceAlias $d.Name -ServerAddresses @($d.Ipv4Servers) -ErrorAction Stop
-                Log ('DNS restored (static): ' + $d.Name + ' -> ' + (@($d.Ipv4Servers) -join ','))
-            }
-            else {
-                Set-DnsClientServerAddress -InterfaceAlias $d.Name -ResetServerAddresses -ErrorAction Stop
-                Log ('DNS restored (DHCP): ' + $d.Name)
-            }
-        }
-        catch {
-            $rollbackErrors.Add('DNS restore failed on ' + $d.Name + ': ' + $_.Exception.Message)
-            Log ('ERROR restoring DNS on ' + $d.Name + ': ' + $_.Exception.Message)
-        }
+$hpEntries = @()
+$hpFile = Join-Path $BackupDir 'hotplug-ipv6.json'
+if (Test-Path -LiteralPath $hpFile) {
+    try { $hpEntries = @(Get-Content -LiteralPath $hpFile -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { }
+}
+
+$liveAdaptersAll = @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue)
+
+if ($dnsBaselineBroken -and (-not $ForceAllowOutbound)) {
+    $brokenMsg = 'DNS baseline file missing or corrupted (' + $dnsCompState.RecordedPath + '); refusing to overwrite potential static DNS with DHCP without -ForceAllowOutbound'
+    $rollbackErrors.Add($brokenMsg)
+    Log ('ERROR: ' + $brokenMsg)
+    if ($baselineState.CandidateFiles.Dns.Count -gt 0) {
+        Log ('NOTE: unverified DNS candidate(s) in backup dir: ' + ($baselineState.CandidateFiles.Dns -join ', '))
     }
 }
-else {
-    Log 'resetting active network adapters to DHCP DNS'
-    foreach ($a in (Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch '(?i)Wintun|sing-tun' })) {
-        try { Set-DnsClientServerAddress -InterfaceAlias $a.Name -ResetServerAddresses -ErrorAction Stop }
+elseif ($dnsBackup -and $dnsBackup.Dns) {
+    $adapterPlan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsBackup.Dns) -CurrentAdapters $liveAdaptersAll -HotplugEntries $hpEntries
+    $restoredOk = 0
+    foreach ($item in $adapterPlan.ToRestore) {
+        try {
+            if ($item.Source -in @('Baseline', 'BaselineLegacy')) {
+                if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
+                    Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction Stop
+                    Log ('DNS restored (static, ' + $item.MatchKind + '): ' + $item.CurrentAlias + ' -> ' + (@($item.Ipv4Servers) -join ','))
+                }
+                else {
+                    Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ResetServerAddresses -ErrorAction Stop
+                    Log ('DNS restored (DHCP, ' + $item.MatchKind + '): ' + $item.CurrentAlias)
+                }
+            }
+            if ($item.HasIpv6State) {
+                if ($item.Ipv6Binding) {
+                    Enable-NetAdapterBinding -Name $item.CurrentAlias -ComponentID 'ms_tcpip6' -ErrorAction Stop
+                }
+                else {
+                    Disable-NetAdapterBinding -Name $item.CurrentAlias -ComponentID 'ms_tcpip6' -ErrorAction Stop
+                }
+                Log ('IPv6 binding restored (' + $item.MatchKind + '): ' + $item.CurrentAlias + ' -> ' + $item.Ipv6Binding)
+            }
+            $restoredOk++
+        }
+        catch {
+            $rollbackErrors.Add('adapter restore failed on ' + $item.CurrentAlias + ': ' + $_.Exception.Message)
+            Log ('ERROR restoring adapter ' + $item.CurrentAlias + ': ' + $_.Exception.Message)
+        }
+    }
+
+    $adapterSummary = [pscustomobject]@{
+        Restored            = $restoredOk
+        DisconnectedPending = $adapterPlan.DisconnectedCount
+        NeedsConfirmation   = $adapterPlan.ConfirmationCount
+    }
+    Log ('adapter restore summary: restored=' + $adapterSummary.Restored + ', disconnected_pending=' + $adapterSummary.DisconnectedPending + ', needs_confirmation=' + $adapterSummary.NeedsConfirmation)
+
+    if ($adapterPlan.DisconnectedCount -gt 0) {
+        $pendingPath = Write-GuardPendingAdapterRestore -BackupDir $BackupDir -PendingItems $adapterPlan.DisconnectedPending -DnsBackupPath $baseline.Dns
+        $discNames = (@($adapterPlan.DisconnectedPending | ForEach-Object { $_.OriginalName + $(if ($_.InterfaceGuid) { ' [' + $_.InterfaceGuid + ']' } else { '' }) }) -join ', ')
+        $pMsg = 'Disconnected adapter(s) pending restore when reconnected: ' + $discNames + ' (saved in ' + (Split-Path -Leaf $pendingPath) + '; original DNS backup preserved)'
+        $pendingActions.Add($pMsg)
+        Log ('PENDING_ACTION: ' + $pMsg)
+    }
+    else {
+        [void](Write-GuardPendingAdapterRestore -BackupDir $BackupDir -PendingItems @())
+    }
+
+    if ($adapterPlan.ConfirmationCount -gt 0) {
+        $confNames = (@($adapterPlan.NeedsConfirmation | ForEach-Object { $_.OriginalName }) -join ', ')
+        $cMsg = 'Legacy adapter snapshot(s) require manual confirmation (missing GUID): ' + $confNames
+        $pendingActions.Add($cMsg)
+        Log ('PENDING_ACTION: ' + $cMsg)
+    }
+}
+elseif ($ForceAllowOutbound) {
+    Log 'emergency override (-ForceAllowOutbound): resetting active physical adapters to DHCP DNS and enabling IPv6'
+    foreach ($a in ($liveAdaptersAll | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch '(?i)Wintun|sing-tun|Mihomo|Loopback' })) {
+        try {
+            Set-DnsClientServerAddress -InterfaceAlias $a.Name -ResetServerAddresses -ErrorAction Stop
+            Enable-NetAdapterBinding -Name $a.Name -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue
+        }
         catch {
             $rollbackErrors.Add('DNS DHCP reset failed on ' + $a.Name + ': ' + $_.Exception.Message)
             Log ('ERROR resetting DNS on ' + $a.Name + ': ' + $_.Exception.Message)
         }
     }
 }
-
-# ------------------------------------------------------------------ 4. IPv6 & prefix policy restoration
-# Restore ms_tcpip6 binding per physical adapter from baseline (plus hotplug-ipv6.json).
-$origIpv6Map = @{}
-if ($dnsBackup -and $dnsBackup.Dns) {
-    foreach ($d in @($dnsBackup.Dns)) {
-        if ($d.Name -and ($d.PSObject.Properties.Name -contains 'Ipv6Binding') -and $null -ne $d.Ipv6Binding) {
-            $origIpv6Map[[string]$d.Name] = [bool]$d.Ipv6Binding
-        }
-    }
-}
-$hpNames = @()
-$hpFile = Join-Path $BackupDir 'hotplug-ipv6.json'
-if (Test-Path -LiteralPath $hpFile) {
-    try { $hpNames = @(Get-Content -LiteralPath $hpFile -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { }
-}
-$hasIpv6Baseline = ($origIpv6Map.Count -gt 0) -or ($hpNames.Count -gt 0)
-foreach ($a in (Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceDescription -notmatch '(?i)Wintun|sing-tun' })) {
-    try {
-        if ($origIpv6Map.ContainsKey($a.Name)) {
-            if ($origIpv6Map[$a.Name]) {
-                Enable-NetAdapterBinding -Name $a.Name -ComponentID 'ms_tcpip6' -ErrorAction Stop
-            }
-            else {
-                Disable-NetAdapterBinding -Name $a.Name -ComponentID 'ms_tcpip6' -ErrorAction Stop
+else {
+    Log 'WARNING: no DNS baseline recorded; resetting only guard-locked adapters (223.5.5.5/223.6.6.6/1.1.1.1) to DHCP to preserve custom static DNS'
+    $guardDnsIps = @('223.5.5.5', '223.6.6.6', '1.1.1.1')
+    foreach ($a in ($liveAdaptersAll | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch '(?i)Wintun|sing-tun|Mihomo|Loopback' })) {
+        try {
+            $curDns = @((Get-DnsClientServerAddress -InterfaceAlias $a.Name -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses | Where-Object { $_ })
+            if ($curDns.Count -gt 0 -and (@($curDns | Where-Object { $guardDnsIps -notcontains $_ }).Count -eq 0)) {
+                Set-DnsClientServerAddress -InterfaceAlias $a.Name -ResetServerAddresses -ErrorAction Stop
+                Log ('DNS reset (guard-locked -> DHCP): ' + $a.Name)
             }
         }
-        elseif ($hpNames -contains $a.Name) {
-            Enable-NetAdapterBinding -Name $a.Name -ComponentID 'ms_tcpip6' -ErrorAction Stop
+        catch {
+            $rollbackErrors.Add('DNS restore failed on ' + $a.Name + ': ' + $_.Exception.Message)
         }
-        elseif (-not $hasIpv6Baseline) {
-            Enable-NetAdapterBinding -Name $a.Name -ComponentID 'ms_tcpip6' -ErrorAction Stop
-        }
-    }
-    catch {
-        $rollbackErrors.Add('IPv6 binding restore failed on ' + $a.Name + ': ' + $_.Exception.Message)
-        Log ('ERROR restoring IPv6 binding on ' + $a.Name + ': ' + $_.Exception.Message)
     }
 }
-Log 'restored IPv6 bindings on physical adapters per baseline'
 
 # Restore Tcpip6 DisabledComponents to Windows default (remove property or set to original)
 try {
@@ -540,15 +573,23 @@ catch {
     Log ('ERROR removing WebRTC/DoH browser policy: ' + $_.Exception.Message)
 }
 
-# ------------------------------------------------------------------ 7. WinINET system proxy cleanup
+# ------------------------------------------------------------------ 7. Scoped WinINET system proxy restoration (preserves pre-install custom proxy & other users)
 try {
-    $inetKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-    if (Test-Path -LiteralPath $inetKey) {
-        Set-ItemProperty -Path $inetKey -Name 'ProxyEnable' -Value 0 -ErrorAction SilentlyContinue
-        Log 'ensured HKCU WinINET ProxyEnable is 0'
+    $proxyRb = Restore-GuardSystemProxyState -Root $Root
+    foreach ($prLine in @($proxyRb.Restored)) { Log ('system proxy restored: ' + $prLine) }
+    foreach ($umLine in @($proxyRb.UserModifiedKept)) {
+        Log ('PENDING_ACTION: system proxy user modification preserved: ' + $umLine)
+        $pendingActions.Add('System proxy modified after AI-Net-Guard write (preserved): ' + $umLine)
+    }
+    foreach ($peLine in @($proxyRb.Errors)) {
+        $rollbackErrors.Add('system proxy restore failed: ' + $peLine)
+        Log ('ERROR: system proxy restore failed: ' + $peLine)
     }
 }
-catch { }
+catch {
+    $rollbackErrors.Add('system proxy restore exception: ' + $_.Exception.Message)
+    Log ('ERROR restoring system proxy: ' + $_.Exception.Message)
+}
 
 # ------------------------------------------------------------------ 8. Loopback 1.1.1.1 removal
 try {
@@ -620,7 +661,7 @@ if (Test-Path -LiteralPath $pf) {
 
 # Remove dynamic metadata files only when rollback succeeded cleanly (#06)
 if ($rollbackErrors.Count -eq 0) {
-    foreach ($metaFile in @('mode-state.json', 'node-sync.meta', 'node-routes.meta', 'event-coalesce.meta', 'candidate-nodes.json', 'pinned-nodes.json', 'foreign-block.meta', 'cn-rule.sig', 'cn-file.meta', 'auto-disabled-outbound-allow.json', 'hotplug-ipv6.json', 'b1-guard.meta', 'guard-policy.last-good.json', 'protected-lock.flag', 'v54-migrated.flag')) {
+    foreach ($metaFile in @('mode-state.json', 'node-sync.meta', 'node-routes.meta', 'event-coalesce.meta', 'candidate-nodes.json', 'pinned-nodes.json', 'foreign-block.meta', 'cn-rule.sig', 'cn-file.meta', 'auto-disabled-outbound-allow.json', 'hotplug-ipv6.json', 'b1-guard.meta', 'guard-policy.last-good.json', 'protected-lock.flag', 'v54-migrated.flag', 'system-proxy-state.json', 'pre-apply-last.json', 'pre-apply-prev.json', 'last-apply-steps.json', 'commit-stage.json')) {
         $mf = Join-Path $BackupDir $metaFile
         if (Test-Path -LiteralPath $mf) {
             Remove-Item -LiteralPath $mf -Force -ErrorAction SilentlyContinue
@@ -677,12 +718,38 @@ if (Test-Path -LiteralPath $routingBk) {
     $hasRoutingBk = (@(Get-ChildItem -LiteralPath $routingBk -Directory -ErrorAction SilentlyContinue)).Count -gt 0
 }
 if ($hasRoutingBk) {
-    $notice = 'NOTE: v2rayN routing backups were found under ' + $routingBk
-    $fix = '      The B1 STUN block rules may still be live in guiNDB.db. Close v2rayN, then run scripts\18-route-stun-guard.ps1 -Restore to restore the original routing table.'
-    Log $notice
-    Log $fix
-    Write-Host $notice -ForegroundColor Yellow
-    Write-Host $fix -ForegroundColor Yellow
+    # Inspect active core config when readable instead of assuming residue solely from backup folder existence
+    $b1LiveState = 'unknown'
+    try {
+        $libStunRb = ''
+        foreach ($sc in @((Join-Path $PSScriptRoot 'lib-stun-guard.ps1'), (Join-Path (Join-Path $Root 'scripts') 'lib-stun-guard.ps1'))) {
+            if ($sc -and (Test-Path -LiteralPath $sc)) { $libStunRb = $sc; break }
+        }
+        if ($libStunRb) {
+            . $libStunRb
+            foreach ($vc in @($env:V2RAYN_ROOT, 'D:\v2rayN-windows-64-desktop\v2rayN-windows-64', 'C:\v2rayN-windows-64', 'D:\v2rayN-windows-64')) {
+                $cp = if ($vc) { Join-Path $vc 'binConfigs\config.json' } else { '' }
+                if ($cp -and (Test-Path -LiteralPath $cp)) {
+                    $stAn = Get-StunGuardAnalysis -ConfigPath $cp -Expected @(Get-StunGuardPorts)
+                    $b1LiveState = [string]$stAn.State
+                    break
+                }
+            }
+        }
+    } catch { }
+    if ($b1LiveState -ne 'absent') {
+        $notice = 'NOTE: v2rayN routing backups were found under ' + $routingBk + ' (live core B1 state=' + $b1LiveState + ')'
+        $fix = '      Close v2rayN, then run scripts\18-route-stun-guard.ps1 -Restore if you want to revert the B1 STUN routing rules in guiNDB.db.'
+        $pendingActions.Add('v2rayN routing backup present (live B1=' + $b1LiveState + '): close v2rayN and run scripts\18-route-stun-guard.ps1 -Restore if needed.')
+        Log $notice
+        Log $fix
+        Log ('PENDING_ACTION: ' + $pendingActions[$pendingActions.Count - 1])
+        Write-Host $notice -ForegroundColor Yellow
+        Write-Host $fix -ForegroundColor Yellow
+    }
+    else {
+        Log ('INFO: v2rayN routing backup exists under ' + $routingBk + ', but live core config reports B1 rules are already absent.')
+    }
 }
 
 $rbExit = 0
@@ -690,12 +757,25 @@ if ($rollbackErrors.Count -gt 0) {
     $rbExit = 1
     Log ('rollback finished WITH ERRORS (' + $rollbackErrors.Count + '): ' + ($rollbackErrors -join '; '))
 }
-elseif ($hasRoutingBk) {
-    Log 'rollback finished: Windows guard state restored; manual v2rayN routing step listed above'
+elseif ($pendingActions.Count -gt 0) {
+    Log ('rollback finished: Windows guard state restored; ' + $pendingActions.Count + ' external/pending confirmation item(s) listed above')
 }
 else {
     Log 'rollback finished: 100% SUCCESS'
 }
+try {
+    $rbSummaryPath = Join-Path $LogDir ('rollback-result-' + $stamp + '.json')
+    $rbSummaryObj = [pscustomobject]@{
+        Version        = '5.10.2'
+        CompletedAt    = (Get-Date).ToString('o')
+        ExitCode       = $rbExit
+        BaselineStatus = $baselineState.Status
+        AdapterSummary = $adapterSummary
+        PendingActions = [string[]]$pendingActions.ToArray()
+        Errors         = [string[]]$rollbackErrors.ToArray()
+    }
+    Write-GuardUtf8NoBomAtomic -Path $rbSummaryPath -Content (($rbSummaryObj | ConvertTo-Json -Depth 6) + [Environment]::NewLine)
+} catch { }
 Write-Host ('rollback log: ' + $Log) -ForegroundColor $(if ($rbExit -eq 0) { 'Green' } else { 'Red' })
 }
 finally {

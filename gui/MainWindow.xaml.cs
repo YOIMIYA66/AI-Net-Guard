@@ -427,6 +427,17 @@ namespace AiNetGuard.Gui
         private void UpdateHeroStatusBadge()
         {
             if (_snapshot == null) return;
+            if (string.Equals(_snapshot.BaselineState, "Corrupted", StringComparison.OrdinalIgnoreCase))
+            {
+                GuardStatusBadge.Background = new SolidColorBrush(Color.FromRgb(254, 242, 242));
+                GuardStatusBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(254, 202, 202));
+                GuardStatusDot.Fill = (Brush)FindResource("DangerBrush");
+                GuardStatusText.Foreground = (Brush)FindResource("DangerBrush");
+                GuardStatusText.Text = LocalizationService.T("StatusBaselineCorrupted");
+                GuardStatusBadge.ToolTip = _snapshot.BaselineSummary;
+                return;
+            }
+            GuardStatusBadge.ToolTip = null;
             if (_snapshot.IsDeployed)
             {
                 if (!_snapshot.CnRuleActive)
@@ -443,9 +454,17 @@ namespace AiNetGuard.Gui
                     GuardStatusBadge.BorderBrush = (Brush)FindResource("SuccessBorderBrush");
                     GuardStatusDot.Fill = (Brush)FindResource("SuccessBrush");
                     GuardStatusText.Foreground = (Brush)FindResource("SuccessTextBrush");
-                    GuardStatusText.Text = _snapshot.PendingTestRollbackTask
-                        ? LocalizationService.T("StatusTestingPeriod")
-                        : LocalizationService.T("StatusRunning");
+                    if (_snapshot.PendingTestRollbackTask)
+                    {
+                        string exp = _snapshot.PendingRollbackExpiresAt.HasValue
+                            ? $" ({_snapshot.PendingRollbackExpiresAt.Value:HH:mm})"
+                            : "";
+                        GuardStatusText.Text = LocalizationService.T("StatusTestingPeriod") + exp;
+                    }
+                    else
+                    {
+                        GuardStatusText.Text = LocalizationService.T("StatusRunning");
+                    }
                 }
             }
             else
@@ -603,7 +622,7 @@ namespace AiNetGuard.Gui
                 UpdateV2rayNValidationBadge(V2rayNPathBox.Text);
                 UpdateSystemProxyBanner();
 
-                // 4. Sync all 16 CheckBoxes
+                // 4. Sync all 17 CheckBoxes
                 foreach (var kv in _toggleBoxes)
                 {
                     kv.Value.IsChecked = _draftPolicy.GetFlag(kv.Key);
@@ -1075,8 +1094,8 @@ namespace AiNetGuard.Gui
             {
                 ApplyBtn.Content = LocalizationService.IsEnglish ? "Verify & Re-Apply Policy" : "重新校验并应用配置";
                 SetFooterStatusPill(
-                    LocalizationService.IsEnglish ? "Zero-leak active" : "内核零泄漏防护中",
-                    LocalizationService.IsEnglish ? "System security policy active (Zero-leak kernel protection holding)" : "当前系统已激活所选防护策略 (内核零泄漏保护中)",
+                    LocalizationService.IsEnglish ? "Static guard active" : "内核静态防护运行中",
+                    LocalizationService.IsEnglish ? "System security policy active (static kernel protection holding)" : "当前系统已激活所选防护策略 (内核静态防护运行中)",
                     StatusTone.Success);
             }
         }
@@ -1674,7 +1693,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
 
             ExpandConsole();
             SetBusy(true, LocalizationService.IsEnglish ? "Preparing engine payload & applying guard policy..." : "正在校验引擎组件并应用所选防护策略...", BusyOperationKind.ApplyPolicy);
-            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] " + (LocalizationService.IsEnglish ? "Applying AI-Net-Guard v5.10.1 Guard Policy..." : "开始应用 AI-Net-Guard v5.10.1 防护配置...") + " ==========");
+            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] " + (LocalizationService.IsEnglish ? "Applying AI-Net-Guard v5.10.2 Guard Policy..." : "开始应用 AI-Net-Guard v5.10.2 防护配置...") + " ==========");
 
             try
             {
@@ -1708,9 +1727,28 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 {
                     AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 执行结束 (exit={code}) ==========");
                     bool english = LocalizationService.IsEnglish;
-                    string details = english
-                        ? $"Policy application failed (exit={code}). Review the log for the cause and any recovery steps."
-                        : $"策略应用失败 (exit={code})。请在控制台日志中查看原因和恢复步骤。";
+                    string details;
+                    if (code == 6)
+                    {
+                        details = english
+                            ? "Baseline integrity check failed (exit=6): baseline.json references missing or corrupted backup file(s). Refused to overwrite the baseline or treat this host as a fresh install. Inspect candidate backup files in the console log."
+                            : "基线完整性校验失败 (exit=6)：baseline.json 指向的原始备份文件缺失或已损坏。系统已拒绝覆写基线或按首次安装处理，请在控制台日志中查看缺失项与候选备份文件。";
+                    }
+                    else if (code == 4)
+                    {
+                        string expTxt = _snapshot != null && _snapshot.PendingRollbackExpiresAt.HasValue
+                            ? _snapshot.PendingRollbackExpiresAt.Value.ToString("HH:mm:ss")
+                            : "";
+                        details = english
+                            ? $"Connectivity verification failed (exit=4). {(string.IsNullOrEmpty(expTxt) ? "Check rollback timer status in the console." : $"Auto-rollback safety timer remains armed until {expTxt}.")}"
+                            : $"连通性验证未通过 (exit=4)。{(string.IsNullOrEmpty(expTxt) ? "请在控制台确认回滚定时任务状态。" : $"自动回滚安全定时任务保持武装（预计触发时间 {expTxt}）。")}";
+                    }
+                    else
+                    {
+                        details = english
+                            ? $"Policy application failed (exit={code}). Review the console log and backup\\last-apply-steps.json for the failed step(s) and retry guidance."
+                            : $"策略应用失败 (exit={code})。请在控制台日志或 backup\\last-apply-steps.json 中查看失败步骤、当前状态与重试建议。";
+                    }
                     CompleteBusyTask(StatusTone.Danger, english ? $"Policy apply failed (exit={code})" : $"策略应用失败 (exit={code})");
                     await ShowNativeAlertAsync(
                         english ? "Policy application failed" : "策略应用失败",
@@ -1860,26 +1898,56 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 }
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
                 await RefreshDashboardAsync(reloadPolicy: true);
-                CompleteBusyTask(code == 0 ? StatusTone.Success : StatusTone.Warning,
-                    enableAction
-                        ? (LocalizationService.IsEnglish ? "Auto system proxy enabled" : "已开启 Windows 自动系统代理")
-                        : (LocalizationService.IsEnglish ? "System proxy disabled" : "已关闭 Windows 系统代理"));
-
-                bool v2rayRunning = Process.GetProcessesByName("v2rayN").Length > 0;
-                if (v2rayRunning)
+                bool en = LocalizationService.IsEnglish;
+                if (code == 0)
                 {
-                    string targetSettingName = enableAction
-                        ? (LocalizationService.IsEnglish ? "Set system proxy" : "自动配置系统代理")
-                        : (LocalizationService.IsEnglish ? "Clear system proxy" : "清除系统代理");
-                    string warnTitle = LocalizationService.T("V2rayNNoticeTitle");
-                    string warnMsg = LocalizationService.T("V2rayNNoticeMsg", targetSettingName);
-                    AppendLog("[i] " + warnMsg.Replace("\n\n", " "));
-                    await ShowNativeAlertAsync(warnTitle, warnMsg, okText: LocalizationService.IsEnglish ? "Got it" : "我知道了", isSuccess: false);
+                    CompleteBusyTask(StatusTone.Success,
+                        enableAction
+                            ? (en ? "Auto system proxy verified ON" : "Windows 自动系统代理已开启并回读验证")
+                            : (en ? "System proxy verified OFF" : "Windows 系统代理已关闭并回读验证"));
+
+                    bool v2rayRunning = Process.GetProcessesByName("v2rayN").Length > 0;
+                    if (v2rayRunning)
+                    {
+                        string targetSettingName = enableAction
+                            ? (en ? "Set system proxy" : "自动配置系统代理")
+                            : (en ? "Clear system proxy" : "清除系统代理");
+                        string warnTitle = LocalizationService.T("V2rayNNoticeTitle");
+                        string warnMsg = LocalizationService.T("V2rayNNoticeMsg", targetSettingName);
+                        AppendLog("[i] " + warnMsg.Replace("\n\n", " "));
+                        await ShowNativeAlertAsync(warnTitle, warnMsg, okText: en ? "Got it" : "我知道了", isSuccess: false);
+                        await DismissBusyProgressAsync(afterModal: true);
+                    }
+                    else
+                    {
+                        await DismissBusyProgressAsync(afterModal: false);
+                    }
+                }
+                else if (code == 7)
+                {
+                    CompleteBusyTask(StatusTone.Warning,
+                        en ? "System proxy switched, preference not saved (exit=7)" : "系统代理已切换，但偏好未保存 (exit=7)");
+                    await ShowNativeAlertAsync(
+                        en ? "Partial system proxy update" : "系统代理部分更新",
+                        en ? "Windows system proxy was switched and read back, but persisting AutoSystemProxy or v2rayN guiNConfig.json failed (exit=7).\n\nNext startup or policy sync may revert to the previous setting. Check the console log for details."
+                           : "Windows 系统代理已切换并回读生效，但自动代理偏好（guard-policy.json）或 v2rayN 配置未能保存 (exit=7)。\n\n下次启动或同步时可能恢复旧设置，请查看控制台日志排查原因。",
+                        okText: en ? "View log" : "查看日志",
+                        isSuccess: false,
+                        subtitle: en ? "Partial success (exit=7)" : "部分成功 (exit=7)");
                     await DismissBusyProgressAsync(afterModal: true);
                 }
                 else
                 {
-                    await DismissBusyProgressAsync(afterModal: false);
+                    CompleteBusyTask(StatusTone.Danger,
+                        en ? $"System proxy update failed (exit={code})" : $"系统代理切换失败 (exit={code})");
+                    await ShowNativeAlertAsync(
+                        en ? "System proxy update failed" : "系统代理切换失败",
+                        en ? $"Writing or reading back Windows system proxy failed (exit={code}). See the console log for details."
+                           : $"写入或回读 Windows 系统代理失败 (exit={code})，未确认生效。请查看下方控制台日志。",
+                        okText: en ? "OK" : "我知道了",
+                        isSuccess: false,
+                        subtitle: en ? "Proxy update failed" : "代理操作失败");
+                    await DismissBusyProgressAsync(afterModal: true);
                 }
             }
             catch (Exception ex)
@@ -2016,6 +2084,18 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                         isSuccess: true,
                         subtitle: "极速自检通过");
                 }
+                else if (code == 2)
+                {
+                    CompleteBusyTask(StatusTone.Warning, LocalizationService.IsEnglish ? "Quick check INCONCLUSIVE (exit=2)" : "极速自测结果未确认 (exit=2)");
+                    await ShowNativeAlertAsync(
+                        LocalizationService.IsEnglish ? "Quick check inconclusive" : "极速自测未确认 (INCONCLUSIVE)",
+                        LocalizationService.IsEnglish
+                            ? "No leak or hard failure was detected, but decisive STUN/TUN preconditions were not met (exit=2).\n\nStart v2rayN with TUN enabled and re-run to complete verification."
+                            : "未发现泄漏或硬性失败，但关键判定前置条件未满足（例如 TUN 未开启或未定位到核心配置，exit=2）。\n\n请启动 v2rayN 并开启 TUN 后重试以完成验证。",
+                        okText: LocalizationService.IsEnglish ? "View log" : "查看日志",
+                        isSuccess: false,
+                        subtitle: LocalizationService.IsEnglish ? "Inconclusive (exit=2)" : "未验证 / 不可判定");
+                }
                 else if (code == 3)
                 {
                     CompleteBusyTask(StatusTone.Warning, LocalizationService.IsEnglish ? "Leak check OK, connectivity degraded (3)" : "防泄漏通过，但连通性探测异常 (3)");
@@ -2028,10 +2108,10 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 }
                 else
                 {
-                    CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? $"Quick check anomaly ({code})" : $"极速自测发现异常 (exit={code})");
+                    CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? $"Quick check FAILED (exit={code})" : $"极速自测发现硬失败 (exit={code})");
                     await ShowNativeAlertAsync(
-                        "极速自测警告",
-                        $"极速自测发现潜在异常或连接受阻 (exit={code})。\n\n请在下方实时控制台中查看检测细节并确认代理软件状态。",
+                        "极速自测失败",
+                        $"极速自测发现规则缺失、越权规则或 STUN 响应失败 (exit={code})。\n\n请在下方实时控制台中查看检测细节并修复。",
                         okText: "查看日志",
                         isSuccess: false,
                         subtitle: "极速自测告警");
@@ -2072,9 +2152,9 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 "此操作将执行底层安全回滚 (09-rollback.ps1)：\n\n" +
                 "• 移除所有 AI-Guard-* 防火墙与底层计划任务\n" +
                 "• 导入备份，恢复 Windows 原始防火墙出站放行策略 (所有备份规则完整恢复)\n" +
-                "• 恢复原始 DHCP / DNS、IPv6 绑定、前缀优先级与 NTP 时间服务\n" +
-                "• 恢复默认目录访问权限并重置防护状态\n\n" +
-                "卸载后所有 14 项防护功能将全部关闭，界面按钮将同步切为关闭状态。",
+                "• 恢复原始 DHCP / DNS、IPv6 绑定（按网卡 GUID 匹配）、前缀优先级与 NTP 时间服务\n" +
+                "• 按写入前快照恢复系统代理与目录访问权限\n\n" +
+                "卸载后所有 17 项策略开关将全部关闭，界面状态将同步刷新。",
                 okText: "确认卸载并恢复",
                 cancelText: "取消",
                 isDestructive: true,
@@ -2091,22 +2171,54 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
             {
                 await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, AppendLog));
                 string rbScript = GetScriptPath("09-rollback.ps1");
+                var pendingUninstallItems = new System.Collections.Concurrent.ConcurrentQueue<string>();
+                Action<string> onRbLine = line =>
+                {
+                    AppendLog(line);
+                    if (!string.IsNullOrEmpty(line))
+                    {
+                        int pIdx = line.IndexOf("PENDING_ACTION:", StringComparison.OrdinalIgnoreCase);
+                        if (pIdx >= 0)
+                        {
+                            string item = line.Substring(pIdx + "PENDING_ACTION:".Length).Trim();
+                            if (!string.IsNullOrEmpty(item)) pendingUninstallItems.Enqueue(item);
+                        }
+                    }
+                };
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(
                     rbScript,
                     new[] { "-Root", DefaultInstallRoot },
-                    AppendLog);
+                    onRbLine);
 
                 await RefreshDashboardAsync(reloadPolicy: true);
                 if (code == 0)
                 {
-                    CompleteBusyTask(StatusTone.Success, LocalizationService.IsEnglish ? "Rollback complete" : "已完整卸载并恢复系统初始状态");
-                    AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 已成功恢复系统初始状态 ==========");
-                    await ShowNativeAlertAsync(
-                        "卸载恢复完成",
-                        "已完整卸载 AI-Net-Guard 防护，所有防护功能已停用，系统已恢复初始网络与防火墙设置。",
-                        okText: "完成",
-                        isSuccess: true,
-                        subtitle: "系统初始状态已还原");
+                    var pendingList = pendingUninstallItems.ToList();
+                    if (pendingList.Count > 0)
+                    {
+                        CompleteBusyTask(StatusTone.Warning, LocalizationService.IsEnglish ? $"Rollback complete ({pendingList.Count} pending item(s))" : $"Windows 防护已卸载（{pendingList.Count} 项待确认）");
+                        AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 已还原 Windows 防护状态（含 {pendingList.Count} 项待确认项） ==========");
+                        string bullets = string.Join("\n• ", pendingList);
+                        await ShowNativeAlertAsync(
+                            LocalizationService.IsEnglish ? "Uninstall complete (pending items)" : "卸载完成（有待确认外部项）",
+                            (LocalizationService.IsEnglish
+                                ? "Windows firewall, DNS, IPv6, and scheduled tasks have been restored. Please review the following external/disconnected item(s):\n\n• "
+                                : "Windows 防护与系统网络设置已按基线还原，但存在以下待确认项：\n\n• ") + bullets,
+                            okText: LocalizationService.IsEnglish ? "Got it" : "我知道了",
+                            isSuccess: false,
+                            subtitle: LocalizationService.IsEnglish ? "Restored with pending items" : "存在待确认外部项");
+                    }
+                    else
+                    {
+                        CompleteBusyTask(StatusTone.Success, LocalizationService.IsEnglish ? "Rollback complete" : "已完整卸载并恢复系统初始状态");
+                        AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 已成功恢复系统初始状态 ==========");
+                        await ShowNativeAlertAsync(
+                            "卸载恢复完成",
+                            "已完整卸载 AI-Net-Guard 防护，所有防护功能已停用，系统已恢复初始网络与防火墙设置。",
+                            okText: "完成",
+                            isSuccess: true,
+                            subtitle: "系统初始状态已还原");
+                    }
                 }
                 else
                 {
@@ -2138,96 +2250,148 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
             if (_isBusy) return;
             if (!EnsureAdminOrPromptElevate()) return;
 
+            bool en = LocalizationService.IsEnglish;
             bool confirm = await ShowNativeConfirmAsync(
-                "确认执行【应急网络脱困】",
-                "如果你遇到了无法正常上网、断网或急需恢复原生网络的情况：\n\n" +
-                "• 立即将 Windows 防火墙重置为原生全放行 (Default Outbound: Allow)\n" +
-                "• 强力清除所有 AI-Guard 防火墙拦截规则与 NRPT 规则\n" +
-                "• 终止所有后台自愈守护与计划任务\n" +
-                "• 恢复所有物理网卡 DNS 为自动获取 (DHCP) 并重新启用 IPv6\n" +
-                "• 重置 Windows 代理设置 (ProxyEnable=0) 与 Winsock 协议栈\n\n" +
-                "此操作秒级生效，无需重启电脑即可完全恢复正常上网。",
-                okText: "立即脱困恢复",
-                cancelText: "取消",
+                LocalizationService.T("RescueConfirmTitle"),
+                LocalizationService.T("RescueConfirmMsg"),
+                okText: en ? "Run Quick Rescue" : "立即快速恢复联网",
+                cancelText: LocalizationService.T("Cancel"),
                 isDestructive: true,
-                subtitle: "极速网络急救",
+                subtitle: en ? "Quick Connectivity Rescue" : "快速恢复联网（保留入站策略与备份）",
                 icon: "🛟");
 
             if (!confirm) return;
 
             ExpandConsole();
-            SetBusy(true, LocalizationService.IsEnglish ? "Running emergency network rescue..." : "正在执行应急网络脱困与网络急救...", BusyOperationKind.Rescue);
-            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 启动应急网络脱困 (Emergency Rescue) ==========");
+            SetBusy(true, en ? "Running Quick Connectivity Rescue..." : "正在执行快速恢复联网（保留入站策略与原始备份）...", BusyOperationKind.Rescue);
+            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 启动快速恢复联网 (Emergency Rescue - Mode=Quick) ==========");
 
             try
             {
                 await Task.Run(() => PayloadAndRunnerService.ExtractEmbeddedPayload(DefaultInstallRoot, AppendLog));
 
-                string rescueBat = Path.Combine(DefaultInstallRoot, "Emergency-Rescue.bat");
-                if (!File.Exists(rescueBat))
+                string rescuePs = GetScriptPath("19-emergency-rescue.ps1");
+                int exitCode;
+                if (File.Exists(rescuePs))
                 {
-                    string localBat = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Emergency-Rescue.bat");
-                    if (File.Exists(localBat)) rescueBat = localBat;
-                }
-
-                int exitCode = -1;
-                if (File.Exists(rescueBat))
-                {
-                    exitCode = await Task.Run(() =>
-                    {
-                        var psi = new ProcessStartInfo
-                        {
-                            FileName = "cmd.exe",
-                            Arguments = $"/c \"\"{rescueBat}\"\"",
-                            UseShellExecute = false,
-                            CreateNoWindow = true,
-                            RedirectStandardOutput = true,
-                            RedirectStandardError = true,
-                            StandardOutputEncoding = System.Text.Encoding.GetEncoding(936),
-                            StandardErrorEncoding = System.Text.Encoding.GetEncoding(936)
-                        };
-                        using (var proc = Process.Start(psi))
-                        {
-                            proc.OutputDataReceived += (s, ev) => { if (ev.Data != null) AppendLog(ev.Data); };
-                            proc.ErrorDataReceived += (s, ev) => { if (ev.Data != null) AppendLog(ev.Data); };
-                            proc.BeginOutputReadLine();
-                            proc.BeginErrorReadLine();
-                            proc.WaitForExit();
-                            return proc.ExitCode;
-                        }
-                    });
+                    exitCode = await PayloadAndRunnerService.RunPowerShellScriptAsync(
+                        rescuePs,
+                        new[] { "-Mode", "Quick", "-Root", DefaultInstallRoot, "-NonInteractive" },
+                        AppendLog);
                 }
                 else
                 {
-                    AppendLog("[WARN] 未找到 Emergency-Rescue.bat，执行内置指令快速脱困...");
-                    await Task.Run(() =>
+                    string rescueBat = Path.Combine(DefaultInstallRoot, "Emergency-Rescue.bat");
+                    if (!File.Exists(rescueBat))
                     {
-                        Process.Start(new ProcessStartInfo("netsh", "advfirewall set allprofiles firewallpolicy allowinbound,allowoutbound") { CreateNoWindow = true, UseShellExecute = false })?.WaitForExit();
-                        Process.Start(new ProcessStartInfo("netsh", "winsock reset") { CreateNoWindow = true, UseShellExecute = false })?.WaitForExit();
-                        Process.Start(new ProcessStartInfo("ipconfig", "/flushdns") { CreateNoWindow = true, UseShellExecute = false })?.WaitForExit();
-                    });
-                    exitCode = 0;
+                        string localBat = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Emergency-Rescue.bat");
+                        if (File.Exists(localBat)) rescueBat = localBat;
+                    }
+                    if (File.Exists(rescueBat))
+                    {
+                        exitCode = await Task.Run(() =>
+                        {
+                            var psi = new ProcessStartInfo
+                            {
+                                FileName = "cmd.exe",
+                                Arguments = $"/c \"call \"{rescueBat}\" --mode quick --non-interactive --root \"{DefaultInstallRoot}\"\"",
+                                UseShellExecute = false,
+                                CreateNoWindow = true,
+                                RedirectStandardOutput = true,
+                                RedirectStandardError = true,
+                                StandardOutputEncoding = System.Text.Encoding.UTF8,
+                                StandardErrorEncoding = System.Text.Encoding.UTF8
+                            };
+                            using (var proc = Process.Start(psi))
+                            {
+                                proc.OutputDataReceived += (s, ev) => { if (ev.Data != null) AppendLog(ev.Data); };
+                                proc.ErrorDataReceived += (s, ev) => { if (ev.Data != null) AppendLog(ev.Data); };
+                                proc.BeginOutputReadLine();
+                                proc.BeginErrorReadLine();
+                                proc.WaitForExit();
+                                return proc.ExitCode;
+                            }
+                        });
+                    }
+                    else
+                    {
+                        AppendLog("[WARN] 未找到 19-emergency-rescue.ps1 或 Emergency-Rescue.bat，执行内置安全脱困（仅放行出站，不修改入站策略）...");
+                        exitCode = await Task.Run(() =>
+                        {
+                            var psi = new ProcessStartInfo
+                            {
+                                FileName = "powershell.exe",
+                                Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Allow; Get-NetFirewallRule -DisplayName '*AI-Guard*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop; ipconfig /flushdns | Out-Null\"",
+                                CreateNoWindow = true,
+                                UseShellExecute = false
+                            };
+                            using (var proc = Process.Start(psi))
+                            {
+                                proc.WaitForExit();
+                                return proc.ExitCode == 0 ? 10 : 1;
+                            }
+                        });
+                    }
                 }
 
-                _draftPolicy?.DisableAll();
+                if (exitCode == 0 || exitCode == 10)
+                {
+                    _draftPolicy?.DisableAll();
+                }
                 await RefreshDashboardAsync(reloadPolicy: true);
-                CompleteBusyTask(exitCode == 0 ? StatusTone.Success : StatusTone.Warning,
-                    LocalizationService.IsEnglish ? "Emergency rescue complete" : "应急网络脱困已完成");
-                AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 应急网络脱困完成 (exit={exitCode}) ==========");
+                AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 应急恢复结束 (exit={exitCode}) ==========");
 
-                await ShowNativeAlertAsync(
-                    "应急脱困已完成",
-                    "已强制解除所有内核出站拦截并刷新网络协议栈！\n\n系统已恢复为 Windows 默认全放行状态与 DHCP 解析，网络已正常连通。",
-                    okText: "我知道了",
-                    isSuccess: true,
-                    subtitle: "网络急救成功");
+                if (exitCode == 0)
+                {
+                    CompleteBusyTask(StatusTone.Success, en ? "Quick rescue verified (exit=0)" : "快速恢复完成并已验证连通性");
+                    await ShowNativeAlertAsync(
+                        en ? "Quick rescue completed" : "快速恢复联网已完成",
+                        en ? "AI-Net-Guard outbound blocks were removed, existing firewall inbound policy and original backups were preserved, and external connectivity was verified."
+                           : "AI-Net-Guard 出站拦截已解除，原有防火墙入站策略与 backup 原始备份均已保留，且已验证 DNS 与外部网络连通性。",
+                        okText: en ? "Done" : "我知道了",
+                        isSuccess: true,
+                        subtitle: en ? "Verified recovery (exit=0)" : "恢复已验证");
+                }
+                else if (exitCode == 10)
+                {
+                    CompleteBusyTask(StatusTone.Warning, en ? "Local recovery OK; connectivity unconfirmed (10)" : "本地已恢复，外网连通性未确认 (exit=10)");
+                    await ShowNativeAlertAsync(
+                        en ? "Local recovery verified (connectivity unconfirmed)" : "本地恢复已完成（外网连通性未确认）",
+                        en ? "Local AI-Net-Guard blocks were cleared and original inbound policy & backups were preserved, but external endpoints did not answer.\n\nThis usually indicates a physical Wi-Fi/router/ISP issue rather than a local guard block."
+                           : "本地 AI-Net-Guard 防火墙与代理阻断已确认解除，原入站策略与原始备份已保留；但外部连通性探针未收到响应。\n\n请检查物理网络、路由器或宽带连接状态（无需重复重置本地防火墙）。",
+                        okText: en ? "Got it" : "我知道了",
+                        isSuccess: false,
+                        subtitle: en ? "External status unconfirmed (exit=10)" : "外网状态未确认");
+                }
+                else if (exitCode == 2)
+                {
+                    CompleteBusyTask(StatusTone.Warning, en ? "Partial recovery (exit=2)" : "部分恢复：存在失败步骤 (exit=2)");
+                    await ShowNativeAlertAsync(
+                        en ? "Partial recovery" : "部分恢复（请查看失败步骤）",
+                        en ? "One or more required rescue steps failed (exit=2). Original backups under C:\\AI-Net-Guard\\backup were preserved so you can inspect the console log and retry."
+                           : "部分必要恢复步骤未能成功 (exit=2)。系统已完整保留 C:\\AI-Net-Guard\\backup 下的原始备份与恢复元数据，请查看控制台日志中的失败项并重试。",
+                        okText: en ? "View log" : "查看日志",
+                        isSuccess: false,
+                        subtitle: en ? "Partial recovery (exit=2)" : "部分恢复");
+                }
+                else
+                {
+                    CompleteBusyTask(StatusTone.Danger, en ? $"Rescue failed (exit={exitCode})" : $"恢复失败 (exit={exitCode})");
+                    await ShowNativeAlertAsync(
+                        en ? "Rescue failed" : "应急恢复失败",
+                        en ? $"Emergency rescue failed (exit={exitCode}). Original backups under C:\\AI-Net-Guard\\backup were preserved. Review the console log before retrying."
+                           : $"应急恢复未能完成 (exit={exitCode})。原始备份与元数据已保留在 C:\\AI-Net-Guard\\backup，请查看下方控制台日志。",
+                        okText: en ? "View log" : "查看日志",
+                        isSuccess: false,
+                        subtitle: en ? "Recovery failed" : "恢复失败");
+                }
                 await DismissBusyProgressAsync(afterModal: true);
             }
             catch (Exception ex)
             {
-                CompleteBusyTask(StatusTone.Danger, LocalizationService.IsEnglish ? "Emergency rescue error" : "脱困执行异常");
+                CompleteBusyTask(StatusTone.Danger, en ? "Emergency rescue error" : "脱困执行异常");
                 AppendLog("[异常] " + ex.Message);
-                await ShowNativeAlertAsync("脱困执行异常", ex.Message, okText: "确定", isSuccess: false, subtitle: "执行异常");
+                await ShowNativeAlertAsync(en ? "Rescue error" : "脱困执行异常", ex.Message, okText: en ? "Close" : "确定", isSuccess: false, subtitle: en ? "Runtime error" : "执行异常");
                 await DismissBusyProgressAsync(afterModal: true);
             }
             finally
