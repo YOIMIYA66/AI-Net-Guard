@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.10.4 - rollback & baseline restore (100% thorough uninstaller)
+# AI-Net-Guard v5.10.5 - rollback & baseline restore (100% thorough uninstaller)
 [CmdletBinding()]
 param(
     [string]$Root = 'C:\AI-Net-Guard',
@@ -24,7 +24,7 @@ function Log ($msg) {
 }
 
 $DohServer = '223.5.5.5'
-Log ('AI-Net-Guard v5.10.4 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
+Log ('AI-Net-Guard v5.10.5 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
 Log ('user: ' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
 
 # ------------------------------------------------------------------ admin check
@@ -326,6 +326,7 @@ elseif ($dnsBackup -and $dnsBackup.Dns) {
     }
     $adapterPlan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsBackup.Dns) -CurrentAdapters $liveAdaptersAll -HotplugEntries $hpEntries -BackupDir $BackupDir -CurrentDnsMap $curDnsMapBaseline
     $restoredOk = 0
+    $restoredItems = New-Object System.Collections.Generic.List[object]
     foreach ($item in $adapterPlan.ToRestore) {
         try {
             if (($item.Source -in @('Baseline', 'BaselineLegacy')) -and $item.SkipDnsUserModified) {
@@ -353,6 +354,7 @@ elseif ($dnsBackup -and $dnsBackup.Dns) {
                 Log ('IPv6 binding restored (' + $item.MatchKind + '): ' + $item.CurrentAlias + ' -> ' + $item.Ipv6Binding)
             }
             $restoredOk++
+            $restoredItems.Add($item)
         }
         catch {
             $rollbackErrors.Add('adapter restore failed on ' + $item.CurrentAlias + ': ' + $_.Exception.Message)
@@ -360,22 +362,22 @@ elseif ($dnsBackup -and $dnsBackup.Dns) {
         }
     }
 
+    $mergePend = Merge-GuardPendingAdapterRestore -BackupDir $BackupDir -NewPendingItems $adapterPlan.DisconnectedPending -RestoredItems $restoredItems.ToArray() -DnsBackupPath $baseline.Dns
     $adapterSummary = [pscustomobject]@{
         Restored            = $restoredOk
-        DisconnectedPending = $adapterPlan.DisconnectedCount
+        DisconnectedPending = $mergePend.TotalPendingCount
         NeedsConfirmation   = $adapterPlan.ConfirmationCount
     }
     Log ('adapter restore summary: restored=' + $adapterSummary.Restored + ', disconnected_pending=' + $adapterSummary.DisconnectedPending + ', needs_confirmation=' + $adapterSummary.NeedsConfirmation)
 
-    if ($adapterPlan.DisconnectedCount -gt 0) {
-        $pendingPath = Write-GuardPendingAdapterRestore -BackupDir $BackupDir -PendingItems $adapterPlan.DisconnectedPending -DnsBackupPath $baseline.Dns
-        $discNames = (@($adapterPlan.DisconnectedPending | ForEach-Object { $_.OriginalName + $(if ($_.InterfaceGuid) { ' [' + $_.InterfaceGuid + ']' } else { '' }) }) -join ', ')
-        $pMsg = 'Disconnected adapter(s) pending restore when reconnected: ' + $discNames + ' (saved in ' + (Split-Path -Leaf $pendingPath) + '; original DNS backup preserved)'
+    if ($mergePend.TotalPendingCount -gt 0) {
+        $discNames = (@($mergePend.Items | ForEach-Object {
+            $dn = if ($_.PSObject.Properties['OriginalName'] -and $_.OriginalName) { [string]$_.OriginalName } elseif ($_.PSObject.Properties['Name'] -and $_.Name) { [string]$_.Name } else { '' }
+            $dn + $(if ($_.InterfaceGuid) { ' [' + $_.InterfaceGuid + ']' } else { '' })
+        }) -join ', ')
+        $pMsg = 'Disconnected adapter(s) pending restore when reconnected: ' + $discNames + ' (saved in ' + (Split-Path -Leaf $mergePend.Path) + '; original DNS backup preserved)'
         $pendingActions.Add($pMsg)
         Log ('PENDING_ACTION: ' + $pMsg)
-    }
-    else {
-        [void](Write-GuardPendingAdapterRestore -BackupDir $BackupDir -PendingItems @())
     }
 
     if ($adapterPlan.ConfirmationCount -gt 0) {
@@ -811,7 +813,7 @@ else {
 try {
     $rbSummaryPath = Join-Path $LogDir ('rollback-result-' + $stamp + '.json')
     $rbSummaryObj = [pscustomobject]@{
-        Version        = '5.10.4'
+        Version        = '5.10.5'
         CompletedAt    = (Get-Date).ToString('o')
         ExitCode       = $rbExit
         BaselineStatus = $baselineState.Status

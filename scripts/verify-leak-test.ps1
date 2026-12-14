@@ -1,4 +1,4 @@
-# AI-Net-Guard Leak & Connectivity Verification Test (v5.10.4)
+# AI-Net-Guard Leak & Connectivity Verification Test (v5.10.5)
 #
 # .PARAMETER V2rayNRoot
 #   Optional. v2rayN install folder, used only to locate binConfigs\config.json for the

@@ -1,8 +1,8 @@
-# AI-Net-Guard v5.10.4 - shared recovery, baseline integrity, adapter GUID matching,
+# AI-Net-Guard v5.10.5 - shared recovery, baseline integrity, adapter GUID matching,
 # scoped system proxy management, commit orchestration, and rescue engine helpers.
 # Pure ASCII script. Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
-$script:GuardRecoveryVersion = '5.10.4'
+$script:GuardRecoveryVersion = '5.10.5'
 $script:GuardBaselineSchemaVersion = 2
 
 function Write-GuardUtf8NoBomAtomic {
@@ -814,8 +814,22 @@ function Resolve-GuardAdapterRestorePlan {
             }
             catch { $curDns = $null }
         }
-        # An unreadable current DNS must never be treated as a user modification.
-        if ($null -eq $curDns) { return $result }
+        # Unreadable DNS must never be silently overwritten when we own the prior write.
+        if ($null -eq $curDns) {
+            $result.SkipDnsUserModified = $true
+            $result.LastWrittenDns = [string[]]$lastDns
+            $result.UserModifiedReason = 'current DNS could not be read; preserved current setting to avoid silent overwrite (confirm manually)'
+            $userModifiedDns.Add([pscustomobject]@{
+                CurrentAlias   = [string]$Target.Name
+                InterfaceGuid  = $guidKey
+                OriginalName   = $OrigName
+                CurrentDns     = [string[]]@()
+                LastWrittenDns = [string[]]$lastDns
+                Classification = 'DnsUnreadable'
+                Reason         = $result.UserModifiedReason
+            })
+            return $result
+        }
 
         if ((ConvertTo-GuardDnsSetText $curDns) -ne (ConvertTo-GuardDnsSetText $lastDns)) {
             $result.SkipDnsUserModified = $true
@@ -1160,18 +1174,113 @@ function Sync-GuardPendingAdapterRestoreOnDeploy {
     }
 }
 
+function Merge-GuardPendingAdapterRestore {
+    param(
+        [Parameter(Mandatory = $true)][string]$BackupDir,
+        [AllowNull()][object[]]$NewPendingItems = @(),
+        [AllowNull()][object[]]$RestoredItems = @(),
+        [string]$DnsBackupPath = ''
+    )
+
+    $existingItems = @()
+    $existingDnsBackupPath = ''
+    $existingPath = Join-Path $BackupDir 'pending-adapter-restore.json'
+    if (Test-Path -LiteralPath $existingPath) {
+        try {
+            $raw = [System.IO.File]::ReadAllText($existingPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+            $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+            if ($obj -and $obj.PSObject.Properties['Adapters'] -and $obj.Adapters) { $existingItems = @($obj.Adapters) }
+            if ($obj -and $obj.PSObject.Properties['DnsBackupPath']) { $existingDnsBackupPath = [string]$obj.DnsBackupPath }
+        }
+        catch {
+            $existingItems = @()
+            $existingDnsBackupPath = ''
+        }
+    }
+
+    $restoredGuids = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $restoredNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($ri in @($RestoredItems)) {
+        if ($null -eq $ri) { continue }
+        $rg = ''
+        if ($ri.PSObject.Properties['InterfaceGuid'] -and $ri.InterfaceGuid) { $rg = ConvertTo-GuardNormalizedGuid -Guid ([string]$ri.InterfaceGuid) }
+        if ($rg) { [void]$restoredGuids.Add($rg) }
+        foreach ($rp in @('OriginalName', 'Name', 'CurrentAlias')) {
+            if ($ri.PSObject.Properties[$rp] -and $ri.$rp) { [void]$restoredNames.Add([string]$ri.$rp) }
+        }
+    }
+
+    $itemKey = {
+        param($Entry)
+        if ($null -eq $Entry) { return '' }
+        $eg = ''
+        if ($Entry.PSObject.Properties['InterfaceGuid'] -and $Entry.InterfaceGuid) { $eg = ConvertTo-GuardNormalizedGuid -Guid ([string]$Entry.InterfaceGuid) }
+        if ($eg) { return ('g:' + $eg.ToLowerInvariant()) }
+        $en = ''
+        if ($Entry.PSObject.Properties['OriginalName'] -and $Entry.OriginalName) { $en = [string]$Entry.OriginalName }
+        elseif ($Entry.PSObject.Properties['Name'] -and $Entry.Name) { $en = [string]$Entry.Name }
+        if ($en) { return ('n:' + $en.ToLowerInvariant()) }
+        return ''
+    }
+
+    $merged = New-Object System.Collections.Generic.List[object]
+    $mergedKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($np in @($NewPendingItems)) {
+        if ($null -eq $np) { continue }
+        $nk = & $itemKey $np
+        if ($nk -and $mergedKeys.Contains($nk)) { continue }
+        if ($nk) { [void]$mergedKeys.Add($nk) }
+        $merged.Add($np)
+    }
+
+    $carriedOver = 0
+    foreach ($ep in @($existingItems)) {
+        if ($null -eq $ep) { continue }
+        $ek = & $itemKey $ep
+        if ($ek -and $mergedKeys.Contains($ek)) { continue }
+        $eg = ''
+        if ($ep.PSObject.Properties['InterfaceGuid'] -and $ep.InterfaceGuid) { $eg = ConvertTo-GuardNormalizedGuid -Guid ([string]$ep.InterfaceGuid) }
+        $isRestored = $false
+        if ($eg -and $restoredGuids.Contains($eg)) {
+            $isRestored = $true
+        }
+        elseif (-not $eg) {
+            $en = ''
+            if ($ep.PSObject.Properties['OriginalName'] -and $ep.OriginalName) { $en = [string]$ep.OriginalName }
+            elseif ($ep.PSObject.Properties['Name'] -and $ep.Name) { $en = [string]$ep.Name }
+            if ($en -and $restoredNames.Contains($en)) { $isRestored = $true }
+        }
+        if ($isRestored) { continue }
+        if ($ek) { [void]$mergedKeys.Add($ek) }
+        $merged.Add($ep)
+        $carriedOver++
+    }
+
+    $effectiveDnsPath = if ($DnsBackupPath) { $DnsBackupPath } else { $existingDnsBackupPath }
+    $writtenPath = Write-GuardPendingAdapterRestore -BackupDir $BackupDir -PendingItems $merged.ToArray() -DnsBackupPath $effectiveDnsPath
+    return [pscustomobject]@{
+        Path              = $writtenPath
+        TotalPendingCount = $merged.Count
+        CarriedOverCount  = $carriedOver
+        Items             = [object[]]$merged.ToArray()
+    }
+}
+
 function Invoke-GuardPendingAdapterReplay {
     param(
         [Parameter(Mandatory = $true)][string]$BackupDir,
         [AllowNull()][object[]]$CurrentAdapters = @(),
         [scriptblock]$ApplyDnsHook = $null,
-        [scriptblock]$ApplyIpv6Hook = $null
+        [scriptblock]$ApplyIpv6Hook = $null,
+        [AllowNull()][hashtable]$CurrentDnsMap = $null
     )
 
     $pendingPath = Join-Path $BackupDir 'pending-adapter-restore.json'
     $restored = New-Object System.Collections.Generic.List[string]
     $remaining = New-Object System.Collections.Generic.List[object]
     $errors = New-Object System.Collections.Generic.List[string]
+    $userModifiedDns = New-Object System.Collections.Generic.List[object]
+    $ownershipLedger = Read-GuardAdapterOwnershipLedger -BackupDir $BackupDir
 
     $items = @()
     $dnsBackupPath = ''
@@ -1185,6 +1294,7 @@ function Invoke-GuardPendingAdapterReplay {
             return [pscustomobject]@{
                 RestoredCount = 0; RemainingCount = 0; FailedCount = 1
                 Restored = [string[]]@(); Remaining = [object[]]@(); Errors = [string[]]@('reading pending-adapter-restore.json failed: ' + $_.Exception.Message)
+                UserModifiedDns = [object[]]@(); UserModifiedDnsCount = 0
             }
         }
     }
@@ -1192,6 +1302,7 @@ function Invoke-GuardPendingAdapterReplay {
         return [pscustomobject]@{
             RestoredCount = 0; RemainingCount = 0; FailedCount = 0
             Restored = [string[]]@(); Remaining = [object[]]@(); Errors = [string[]]@()
+            UserModifiedDns = [object[]]@(); UserModifiedDnsCount = 0
         }
     }
 
@@ -1223,8 +1334,56 @@ function Invoke-GuardPendingAdapterReplay {
         $servers = @()
         if ($item.PSObject.Properties['Ipv4Servers'] -and $null -ne $item.Ipv4Servers) { $servers = @($item.Ipv4Servers | Where-Object { $_ }) }
         $hasIpv6 = ($item.PSObject.Properties.Name -contains 'Ipv6Binding') -and ($null -ne $item.Ipv6Binding)
+        $skipDnsUserModified = $false
+        if (-not $isHotplugOnly -and $ownershipLedger.ContainsKey($g)) {
+            $ownEntry = $ownershipLedger[$g]
+            if ($ownEntry.PSObject.Properties['LastWrittenDns'] -and $null -ne $ownEntry.LastWrittenDns) {
+                $lastDns = @($ownEntry.LastWrittenDns | Where-Object { $null -ne $_ -and ([string]$_).Trim() } | ForEach-Object { ([string]$_).Trim() })
+                if ($lastDns.Count -gt 0) {
+                    $curDns = $null
+                    if ($null -ne $CurrentDnsMap) {
+                        $rawGuid = ([string]$g).Trim('{', '}')
+                        foreach ($mapKey in @($g, $rawGuid, ([string]$alias))) {
+                            if ($mapKey -and $CurrentDnsMap.ContainsKey($mapKey)) {
+                                $mv = $CurrentDnsMap[$mapKey]
+                                if ($null -ne $mv -and $mv.PSObject.Properties['ServerAddresses']) { $mv = $mv.ServerAddresses }
+                                $curDns = @($mv | Where-Object { $null -ne $_ -and ([string]$_).Trim() } | ForEach-Object { ([string]$_).Trim() })
+                                break
+                            }
+                        }
+                    }
+                    else {
+                        try {
+                            $cd = Get-DnsClientServerAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction Stop
+                            $curDns = @($cd.ServerAddresses | Where-Object { $null -ne $_ -and ([string]$_).Trim() } | ForEach-Object { ([string]$_).Trim() })
+                        }
+                        catch { $curDns = $null }
+                    }
+                    if (($null -eq $curDns) -or ((ConvertTo-GuardDnsSetText $curDns) -ne (ConvertTo-GuardDnsSetText $lastDns))) {
+                        $skipDnsUserModified = $true
+                        $noticeDns = @()
+                        if ($null -ne $curDns) { $noticeDns = @($curDns) }
+                        $reason = if ($null -eq $curDns) {
+                            'current DNS could not be read; preserved current setting to avoid silent overwrite (confirm manually)'
+                        }
+                        else {
+                            'current DNS (' + ($curDns -join ',') + ') differs from last AI-Net-Guard write (' + ($lastDns -join ',') + '); preserved user DNS change'
+                        }
+                        $userModifiedDns.Add([pscustomobject]@{
+                            CurrentAlias   = [string]$alias
+                            InterfaceGuid  = $g
+                            OriginalName   = if ($item.PSObject.Properties['OriginalName'] -and $item.OriginalName) { [string]$item.OriginalName } else { '' }
+                            CurrentDns     = [string[]]$noticeDns
+                            LastWrittenDns = [string[]]$lastDns
+                            Classification = if ($null -eq $curDns) { 'DnsUnreadable' } else { 'OwnedUserModified' }
+                            Reason         = $reason
+                        })
+                    }
+                }
+            }
+        }
         try {
-            if (-not $isHotplugOnly) {
+            if (-not $isHotplugOnly -and -not $skipDnsUserModified) {
                 if ($null -ne $ApplyDnsHook) {
                     & $ApplyDnsHook $alias $wasStatic $servers
                 }
@@ -1263,6 +1422,8 @@ function Invoke-GuardPendingAdapterReplay {
         Restored      = [string[]]$restored.ToArray()
         Remaining     = [object[]]$remaining.ToArray()
         Errors        = [string[]]$errors.ToArray()
+        UserModifiedDns = [object[]]$userModifiedDns.ToArray()
+        UserModifiedDnsCount = $userModifiedDns.Count
     }
 }
 
@@ -2420,6 +2581,94 @@ function Get-GuardRollbackTimerState {
     }
     catch {
         return [pscustomobject]@{ Armed = $false; Verified = $false; Enabled = $false; ExpiresAt = $null; Detail = ('readback failed: ' + $_.Exception.Message) }
+    }
+}
+
+function Resolve-GuardRetryRollbackVerification {
+    param(
+        [bool]$AlreadyPendingCancel = $false,
+        [bool]$ForceCommit = $false,
+        [scriptblock]$TimerStateHook = $null,
+        [scriptblock]$VerifyHook = $null
+    )
+
+    if ($AlreadyPendingCancel) {
+        return [pscustomobject]@{
+            TimerWasArmed      = $false
+            VerificationRan    = $false
+            ShouldCancelRollback = $true
+            VerificationFailed = $false
+            Forced             = $false
+            VerifyResult       = $null
+            FailureMessage     = ''
+            TimerDetail        = ''
+        }
+    }
+
+    $timerSt = if ($null -ne $TimerStateHook) { & $TimerStateHook } else { Get-GuardRollbackTimerState }
+    if (-not ($timerSt -and $timerSt.Armed)) {
+        return [pscustomobject]@{
+            TimerWasArmed      = $false
+            VerificationRan    = $false
+            ShouldCancelRollback = $false
+            VerificationFailed = $false
+            Forced             = $false
+            VerifyResult       = $null
+            FailureMessage     = ''
+            TimerDetail        = $(if ($timerSt) { [string]$timerSt.Detail } else { '' })
+        }
+    }
+
+    $depVer = $null
+    $failMsg = ''
+    $threw = $false
+    try {
+        $depVer = & $VerifyHook
+    }
+    catch {
+        $threw = $true
+        $failMsg = [string]$_.Exception.Message
+    }
+    if (-not $threw -and -not ($depVer -and $depVer.CanCommit)) {
+        if ($depVer -and $depVer.PSObject.Properties['FailureReasons']) {
+            $failMsg = (@($depVer.FailureReasons) -join '; ')
+        }
+        if (-not $failMsg) { $failMsg = 'deployment verification did not pass' }
+    }
+
+    if ($depVer -and $depVer.CanCommit) {
+        return [pscustomobject]@{
+            TimerWasArmed      = $true
+            VerificationRan    = $true
+            ShouldCancelRollback = $true
+            VerificationFailed = $false
+            Forced             = $false
+            VerifyResult       = $depVer
+            FailureMessage     = ''
+            TimerDetail        = [string]$timerSt.Detail
+        }
+    }
+    if ($ForceCommit) {
+        return [pscustomobject]@{
+            TimerWasArmed      = $true
+            VerificationRan    = $true
+            ShouldCancelRollback = $true
+            VerificationFailed = $false
+            Forced             = $true
+            VerifyResult       = $depVer
+            FailureMessage     = $failMsg
+            TimerDetail        = [string]$timerSt.Detail
+        }
+    }
+    return [pscustomobject]@{
+        TimerWasArmed      = $true
+        VerificationRan    = $true
+        ShouldCancelRollback = $false
+        VerificationFailed = $true
+        Forced             = $false
+        VerifyResult       = $depVer
+        FailureMessage     = $failMsg
+        TimerDetail        = [string]$timerSt.Detail
     }
 }
 

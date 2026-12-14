@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.4 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
+    AI-Net-Guard v5.10.5 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
 
 .DESCRIPTION
     Reads <Root>\backup\guard-policy.json (or -PolicyPath) and enforces all 17
@@ -505,7 +505,7 @@ $isFreshInstall = ($baselineState.Status -in @('NotInstalled', 'InstallInterrupt
 $modeLabel = if ($baselineState.Status -eq 'NotInstalled') { 'Initial Deployment' } elseif ($baselineState.Status -eq 'InstallInterrupted') { 'Resume Interrupted Deployment' } else { 'Incremental Update' }
 
 Write-Host ''
-Write-Host ('=== AI-Net-Guard v5.10.4 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
+Write-Host ('=== AI-Net-Guard v5.10.5 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
 Write-Note ('Root=' + $Root + '  V2rayNRoot=' + $V2rayNRoot + '  Preset=' + $policy.Preset + '  Baseline=' + $baselineState.Status)
 Add-ApplyStepRecord 'BaselineCheck' $baselineState.Status $modeLabel $baselineState.Status 'OK' $baselineState.Summary
 
@@ -1552,6 +1552,33 @@ if ($applyExitCode -eq 0) {
     try { Clear-DnsClientCache -ErrorAction SilentlyContinue } catch { }
     ipconfig.exe /flushdns | Out-Null
 
+    # Retry after a failed fresh deploy: verify again before cancelling a still-armed rollback timer.
+    if ($applyErrors.Count -eq 0 -and -not $pendingRollbackCancel) {
+        $retryRb = Resolve-GuardRetryRollbackVerification -AlreadyPendingCancel $false -ForceCommit ([bool]$ForceCommit) -VerifyHook {
+            Invoke-GuardDeploymentVerify -V2rayNRoot $V2rayNRoot -TunName $TunName -AllowCnDirect ([bool]$policy.AllowCnDirect) -RequireHardenedDns ([bool]($policy.LockPhysicalDns -or $policy.StrictNrptDoh)) -ExpectedEgressIps $ExpectedEgressIps
+        }
+        if ($retryRb.TimerWasArmed) {
+            Write-Step ('detected armed AI-Guard-Test-Rollback (' + $retryRb.TimerDetail + '); re-verifying deployment before committing')
+            if ($null -ne $retryRb.VerifyResult) { Write-GuardDeploymentVerifyReport -VerifyResult $retryRb.VerifyResult }
+            if ($retryRb.ShouldCancelRollback) {
+                $pendingRollbackCancel = $true
+                if ($retryRb.Forced) {
+                    Write-Warn ('retry deployment verification failed (' + $retryRb.FailureMessage + '), but -ForceCommit specified')
+                    Add-ApplyStepRecord 'RetryRollbackVerify' 'Armed' 'Pass' 'Forced' 'Warning' $retryRb.FailureMessage
+                }
+                else {
+                    Add-ApplyStepRecord 'RetryRollbackVerify' 'Armed' 'Pass' $retryRb.VerifyResult.Summary 'OK'
+                }
+            }
+            else {
+                Write-Warn ('deployment verification failed while AI-Guard-Test-Rollback is still armed: ' + $retryRb.FailureMessage)
+                Write-Warn ('Keeping AI-Guard-Test-Rollback safety timer armed (' + $retryRb.TimerDetail + ')! Fix TUN/network or click Rollback.')
+                Add-ApplyStepRecord 'RetryRollbackVerify' 'Armed' 'Pass' 'Failed' 'Failed' $retryRb.FailureMessage
+                $applyExitCode = 4
+            }
+        }
+    }
+
     $policyCommittedOk = $false
     if ($applyErrors.Count -gt 0) {
         $applyExitCode = 5
@@ -1560,7 +1587,7 @@ if ($applyExitCode -eq 0) {
             Write-Warn ('Keeping AI-Guard-Test-Rollback safety timer armed (' + $timerStill.Detail + ') because finalization had errors!')
         }
     }
-    else {
+    elseif ($applyExitCode -eq 0) {
         $finalizeRes = Invoke-GuardFinalizePolicyCommit -CommitPolicyHook $txCommitPolicy -ShouldCancelRollback ([bool]$pendingRollbackCancel) -CancelRollbackHook {
             $rbTask = Get-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -ErrorAction SilentlyContinue
             if ($rbTask) {
@@ -1576,7 +1603,7 @@ if ($applyExitCode -eq 0) {
         if (-not $finalizeRes.PolicyCommitted) {
             $applyExitCode = 5
             Add-ApplyStepRecord 'PolicyCommit' 'Staged' 'Committed' 'Failed' 'Failed' $finalizeRes.ErrorMessage
-            Write-Host ('[FAILED] AI-Net-Guard v5.10.4 failed while committing last-good policy: ' + $finalizeRes.ErrorMessage) -ForegroundColor Red
+            Write-Host ('[FAILED] AI-Net-Guard v5.10.5 failed while committing last-good policy: ' + $finalizeRes.ErrorMessage) -ForegroundColor Red
             if ($pendingRollbackCancel) {
                 Write-Warn 'AI-Guard-Test-Rollback safety timer remains armed because the final policy commit failed.'
             }
@@ -1633,11 +1660,11 @@ if ($applyExitCode -eq 0) {
     Write-Host ''
     if ($applyErrors.Count -gt 0) {
         $applyExitCode = 5
-        Write-Host ('[FAILED] AI-Net-Guard v5.10.4 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
+        Write-Host ('[FAILED] AI-Net-Guard v5.10.5 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
         foreach ($ae in $applyErrors) { Write-Host ('  - ' + $ae) -ForegroundColor Red }
     }
     elseif ($applyExitCode -eq 0) {
-        Write-Host '[SUCCESS] AI-Net-Guard v5.10.4 configuration applied successfully.' -ForegroundColor Green
+        Write-Host '[SUCCESS] AI-Net-Guard v5.10.5 configuration applied successfully.' -ForegroundColor Green
     }
 }
 }

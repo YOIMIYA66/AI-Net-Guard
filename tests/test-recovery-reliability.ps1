@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.10.4 recovery reliability acceptance suite (R01-R16, R18-R21).
+# AI-Net-Guard v5.10.5 recovery reliability acceptance suite (R01-R16, R18-R21).
 # Pure ASCII script. Runs without Administrator privileges in isolated temp/HKCU sandboxes.
 # Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
@@ -28,7 +28,7 @@ function Assert-True {
     }
 }
 
-Write-Host '=== AI-Net-Guard v5.10.4 Recovery Reliability Acceptance Suite (R01-R16, R18-R21) ===' -ForegroundColor Cyan
+Write-Host '=== AI-Net-Guard v5.10.5 Recovery Reliability Acceptance Suite (R01-R16, R18-R21) ===' -ForegroundColor Cyan
 
 $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('ai-guard-rel-' + $PID + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8)))
 $sbRegRoot = 'HKCU:\Software\AI-Net-Guard-ProxyTest-' + $PID + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -360,6 +360,24 @@ try {
         'R09d: a failed policy commit never cancels the rollback timer; success commits first then cancels exactly once' `
         ('stage=' + $r09dFail.Stage + ' cancel=' + $script:r09dCancelCount + ' source=' + $r09dSourceOk)
 
+    # R09e: retry apply re-verifies before cancelling an already-armed rollback timer
+    $r09eArmedTimer = { [pscustomobject]@{ Armed = $true; Verified = $true; Enabled = $true; Detail = 'armed until 2026-12-31 00:00:00' } }
+    $r09eFailVerify = { [pscustomobject]@{ CanCommit = $false; FailureReasons = @('TUN not up'); Summary = 'policy=Fail; basic=Pass; egress=Pass; canCommit=False' } }
+    $r09eOkVerify = { [pscustomobject]@{ CanCommit = $true; FailureReasons = @(); Summary = 'policy=Pass; basic=Pass; egress=Pass; canCommit=True' } }
+    $r09eFail = Resolve-GuardRetryRollbackVerification -TimerStateHook $r09eArmedTimer -VerifyHook $r09eFailVerify
+    $r09ePass = Resolve-GuardRetryRollbackVerification -TimerStateHook $r09eArmedTimer -VerifyHook $r09eOkVerify
+    $r09eNone = Resolve-GuardRetryRollbackVerification -TimerStateHook { [pscustomobject]@{ Armed = $false; Detail = 'task not registered' } } -VerifyHook { throw 'verify must not run when timer is not armed' }
+    $script:r09eCancelCount = 0
+    $r09eFinalize = Invoke-GuardFinalizePolicyCommit -CommitPolicyHook { } -ShouldCancelRollback ([bool]$r09ePass.ShouldCancelRollback) -CancelRollbackHook { $script:r09eCancelCount++ }
+    $r09eSrc14 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\14-apply-policy.ps1'), [System.Text.Encoding]::UTF8)
+    $r09eSourceOk = ($r09eSrc14 -match 'Resolve-GuardRetryRollbackVerification')
+    Assert-True ((-not $r09eFail.ShouldCancelRollback) -and $r09eFail.VerificationFailed -and
+                 $r09ePass.ShouldCancelRollback -and (-not $r09ePass.VerificationFailed) -and
+                 (-not $r09eNone.TimerWasArmed) -and (-not $r09eNone.VerificationRan) -and (-not $r09eNone.ShouldCancelRollback) -and
+                 $r09eFinalize.PolicyCommitted -and $r09eFinalize.RollbackCancelled -and ($script:r09eCancelCount -eq 1) -and $r09eSourceOk) `
+        'R09e: retry re-verifies before cancelling an armed rollback timer, keeps it armed on failure, and commits then cancels on success' `
+        ('failCancel=' + $r09eFail.ShouldCancelRollback + ' passCancel=' + $r09ePass.ShouldCancelRollback + ' noneArmed=' + $r09eNone.TimerWasArmed + ' source=' + $r09eSourceOk)
+
     # ==================================================================
     # R10: User disabled ZeroResidentMonitor -> commit skips tasks cleanly, no error
     # ==================================================================
@@ -370,8 +388,8 @@ try {
         -InstallTasksHook { throw 'InstallTasksHook must not be called when ZeroResidentMonitor=false' } `
         -CancelRollbackHook { } -VerifyRollbackRemovedHook { return $true }
     $r10CommittedRaw = if (Test-Path -LiteralPath (Join-Path $r10Root 'logs\committed.txt')) { [System.IO.File]::ReadAllText((Join-Path $r10Root 'logs\committed.txt'), [System.Text.Encoding]::UTF8) } else { '' }
-    Assert-True ($r10Res.Success -and $r10Res.ExitCode -eq 0 -and (-not $r10Res.TasksRequired) -and $r10Res.TasksStatus -eq 'SkippedByPolicy' -and $r10Res.RollbackCancelled -and ($r10CommittedRaw -match 'version: 5\.10\.4')) `
-        'R10: ZeroResidentMonitor=false skips task install cleanly, cancels rollback, and writes v5.10.4 committed.txt'
+    Assert-True ($r10Res.Success -and $r10Res.ExitCode -eq 0 -and (-not $r10Res.TasksRequired) -and $r10Res.TasksStatus -eq 'SkippedByPolicy' -and $r10Res.RollbackCancelled -and ($r10CommittedRaw -match 'version: 5\.10\.5')) `
+        'R10: ZeroResidentMonitor=false skips task install cleanly, cancels rollback, and writes v5.10.5 committed.txt'
 
     # ==================================================================
     # R11: Domestic reachable, proxy egress unverified -> BasicConnectivity=Pass, ProxyEgress=Unconfirmed
@@ -394,8 +412,8 @@ try {
     # R12: Single-source policy-schema.json, docs, versions, exit codes 0-3, rollback timer parity
     # ==================================================================
     $schema = Get-GuardPolicySchema -Root $repoRoot
-    Assert-True ($null -ne $schema -and $schema.Version -eq '5.10.4' -and $schema.Policies.Count -eq 17 -and $schema.RollbackMinutesDefault -eq 45) `
-        'R12a: scripts\policy-schema.json defines Version=5.10.4, 17 policies, and RollbackMinutesDefault=45'
+    Assert-True ($null -ne $schema -and $schema.Version -eq '5.10.5' -and $schema.Policies.Count -eq 17 -and $schema.RollbackMinutesDefault -eq 45) `
+        'R12a: scripts\policy-schema.json defines Version=5.10.5, 17 policies, and RollbackMinutesDefault=45'
 
     $defEnabled = @($schema.Policies | Where-Object { [bool]$_.Default }).Count
     Assert-True ($defEnabled -eq 16) 'R12b: policy-schema.json has 16 default-enabled policies (StrictNrptDoh OFF)'
@@ -407,7 +425,7 @@ try {
     $commit08 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\08-commit.ps1'), [System.Text.Encoding]::UTF8)
     $csprojTxt = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\AI-Net-Guard.Gui.csproj'), [System.Text.Encoding]::UTF8)
     $locCsTxt = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\Services\LocalizationService.cs'), [System.Text.Encoding]::UTF8)
-    $relNotePath = Join-Path $repoRoot 'docs\releases\v5.10.4.md'
+    $relNotePath = Join-Path $repoRoot 'docs\releases\v5.10.5.md'
 
     $missingSchemaKeys = @()
     foreach ($p in $schema.Policies) {
@@ -430,11 +448,11 @@ try {
                    ($readmeZh -notmatch '\u4e0d\u4f9d\u8d56 PowerShell') -and ($readmeEn -notmatch 'without PowerShell') -and
                    ($commit08 -notmatch 'version: 5\.4') -and ($commit08 -notmatch 'Configuration v5\.4') -and
                    ($ap14Txt -match '\[int\]\$RollbackMinutes = 45') -and
-                   ($csprojTxt -match '<Version>5\.10\.4</Version>') -and
-                   ($locCsTxt -match 'v5\.10\.4') -and ($locCsTxt -notmatch '14 \u9879\u63a8\u8350\u9632\u62a4') -and ($locCsTxt -notmatch 'all 14 recommended') -and
+                   ($csprojTxt -match '<Version>5\.10\.5</Version>') -and
+                   ($locCsTxt -match 'v5\.10\.5') -and ($locCsTxt -notmatch '14 \u9879\u63a8\u8350\u9632\u62a4') -and ($locCsTxt -notmatch 'all 14 recommended') -and
                    ($mwTxt -match 'else if \(code == 2\)') -and ($mwTxt -match 'else if \(code == 7\)') -and
                    (Test-Path -LiteralPath $relNotePath)
-    Assert-True $docsAligned 'R12d: README.md/README_EN.md document all 4 verify-leak-test exit codes; docs, version 5.10.4, GUI handlers, 45-min rollback, and BAT ownership guard are aligned' `
+    Assert-True $docsAligned 'R12d: README.md/README_EN.md document all 4 verify-leak-test exit codes; docs, version 5.10.5, GUI handlers, 45-min rollback, and BAT ownership guard are aligned' `
         ('zhExit=' + $docsZhExit + ' enExit=' + $docsEnExit + ' batOwnership=' + $batOwnershipOk)
 
     # ==================================================================
@@ -520,7 +538,7 @@ try {
     Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyServer' -Value '127.0.0.1:10808' -Type String
     Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyOverride' -Value 'partial-write.local' -Type String
     $r14bState = [pscustomobject]@{
-        Version   = '5.10.4'
+        Version   = '5.10.5'
         UpdatedAt = (Get-Date).ToString('o')
         Users     = @(
             [pscustomobject]@{
@@ -655,6 +673,27 @@ try {
         'R18b: intact-baseline uninstall preserves a post-install user DNS edit while untouched adapters still restore' `
         ('singleSkip=' + $planR18bSingle.ToRestore[0].SkipDnsUserModified + ' keptSkip=' + $(if ($itemR18bKept.Count -gt 0) { $itemR18bKept[0].SkipDnsUserModified } else { 'MISSING' }) + ' source=' + $r18bSourceOk)
 
+    # R18c: unreadable owned-adapter DNS is preserved; legacy installs still restore
+    $r18cBackup = Join-Path $tmpRoot 'r18c\backup'
+    New-Item -ItemType Directory -Path $r18cBackup -Force | Out-Null
+    $guid18c = '{c3c3c3c3-8888-8888-8888-888888888888}'
+    [void](Save-GuardAdapterOwnershipLedger -BackupDir $r18cBackup -BatchId 'batch-r18c' -Entries @(
+        @{ InterfaceGuid = $guid18c; OriginalName = 'WLAN'; Description = 'Intel Wi-Fi 6E'; OriginalWasStatic = $false; OriginalIpv4Servers = @(); LastWrittenDns = @('223.5.5.5') }
+    ))
+    $backupAdaptersR18c = @(
+        [pscustomobject]@{ Name = 'WLAN'; InterfaceGuid = $guid18c; Description = 'Intel Wi-Fi 6E'; WasStatic = $false; Ipv4Servers = @(); Ipv6Binding = $true }
+    )
+    $liveR18c = @([pscustomobject]@{ Name = 'WLAN'; InterfaceGuid = $guid18c; InterfaceDescription = 'Intel Wi-Fi 6E'; Status = 'Up' })
+    $planR18cUnreadable = Resolve-GuardAdapterRestorePlan -BackupEntries $backupAdaptersR18c -CurrentAdapters $liveR18c -BackupDir $r18cBackup -CurrentDnsMap @{}
+    $planR18cLegacy = Resolve-GuardAdapterRestorePlan -BackupEntries $backupAdaptersR18c -CurrentAdapters $liveR18c
+    $um18c = if ($planR18cUnreadable.UserModifiedDnsCount -gt 0) { $planR18cUnreadable.UserModifiedDns[0] } else { $null }
+    Assert-True (($planR18cUnreadable.ToRestore.Count -eq 1) -and $planR18cUnreadable.ToRestore[0].SkipDnsUserModified -and
+                 (@($planR18cUnreadable.ToRestore[0].LastWrittenDns) -contains '223.5.5.5') -and
+                 ($planR18cUnreadable.UserModifiedDnsCount -eq 1) -and ($null -ne $um18c) -and ($um18c.Classification -eq 'DnsUnreadable') -and
+                 ($planR18cLegacy.ToRestore.Count -eq 1) -and (-not $planR18cLegacy.ToRestore[0].SkipDnsUserModified)) `
+        'R18c: unreadable owned-adapter DNS is preserved as DnsUnreadable while legacy installs still restore' `
+        ('unreadable=' + $planR18cUnreadable.ToRestore[0].SkipDnsUserModified + ' cls=' + $(if ($um18c) { $um18c.Classification } else { 'none' }) + ' legacy=' + $planR18cLegacy.ToRestore[0].SkipDnsUserModified)
+
     # ==================================================================
     # R19: USB adapter reconnect replay rewrites remaining pending items
     # ==================================================================
@@ -733,6 +772,32 @@ try {
                  ($r19dObj.PendingCount -eq 1) -and ($r19dKeptGuid -eq (ConvertTo-GuardNormalizedGuid -Guid $guid19b)) -and $r19dSourceOk) `
         'R19d: re-deploy removes managed pending records but retains offline USB adapters' `
         ('removed=' + $sync19d.RemovedCount + ' retained=' + $sync19d.RetainedCount + ' exists=' + $r19dExists + ' source=' + $r19dSourceOk)
+
+    # R19e: repeated uninstall retains carried-over offline USB pending records; replay preserves user DNS
+    $r19eBackup = Join-Path $tmpRoot 'r19e\backup'
+    New-Item -ItemType Directory -Path $r19eBackup -Force | Out-Null
+    $guidA = '{a1a1a1a1-9999-9999-9999-999999999999}'
+    $guidB = '{b2b2b2b2-aaaa-aaaa-aaaa-aaaaaaaaaaaa}'
+    [void](Write-GuardPendingAdapterRestore -BackupDir $r19eBackup -PendingItems @(
+        [pscustomobject]@{ OriginalName = 'USB-A'; InterfaceGuid = $guidA; Description = 'ASIX USB'; WasStatic = $false; Ipv4Servers = @(); Ipv6Binding = $true }
+    ))
+    $mergeR19e = Merge-GuardPendingAdapterRestore -BackupDir $r19eBackup -NewPendingItems @() -RestoredItems @(
+        [pscustomobject]@{ OriginalName = 'Ethernet-B'; InterfaceGuid = $guidB }
+    )
+    [void](Save-GuardAdapterOwnershipLedger -BackupDir $r19eBackup -BatchId 'batch-r19e' -Entries @(
+        @{ InterfaceGuid = $guidA; OriginalName = 'USB-A'; Description = 'ASIX USB'; OriginalWasStatic = $false; OriginalIpv4Servers = @(); LastWrittenDns = @('223.5.5.5') }
+    ))
+    $script:r19eDns = New-Object System.Collections.Generic.List[object]
+    $script:r19eV6 = New-Object System.Collections.Generic.List[object]
+    $repR19e = Invoke-GuardPendingAdapterReplay -BackupDir $r19eBackup -CurrentAdapters @([pscustomobject]@{ Name = 'USB-A-New'; InterfaceGuid = $guidA; Status = 'Up' }) `
+        -ApplyDnsHook { param($Alias, $WasStatic, $Servers) $script:r19eDns.Add($Alias) } `
+        -ApplyIpv6Hook { param($Alias, $Enable) $script:r19eV6.Add([pscustomobject]@{ Alias = $Alias; Enable = $Enable }) } `
+        -CurrentDnsMap @{ $guidA = @('10.88.0.53') }
+    Assert-True (($mergeR19e.TotalPendingCount -eq 1) -and ($mergeR19e.CarriedOverCount -eq 1) -and
+                 ($repR19e.UserModifiedDnsCount -eq 1) -and ($script:r19eDns.Count -eq 0) -and
+                 ($script:r19eV6.Count -eq 1) -and $script:r19eV6[0].Enable) `
+        'R19e: repeated uninstall retains offline USB pending records, and replay preserves a user-modified DNS while restoring IPv6' `
+        ('pending=' + $mergeR19e.TotalPendingCount + ' carried=' + $mergeR19e.CarriedOverCount + ' dnsCalls=' + $script:r19eDns.Count + ' userModified=' + $repR19e.UserModifiedDnsCount)
 
     # ==================================================================
     # R20: v5.10.1 legacy UTF-8 BOM baseline upgrade & uninstall compatibility
