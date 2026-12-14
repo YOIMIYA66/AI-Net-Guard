@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.10.3 - rollback & baseline restore (100% thorough uninstaller)
+# AI-Net-Guard v5.10.4 - rollback & baseline restore (100% thorough uninstaller)
 [CmdletBinding()]
 param(
     [string]$Root = 'C:\AI-Net-Guard',
@@ -24,7 +24,7 @@ function Log ($msg) {
 }
 
 $DohServer = '223.5.5.5'
-Log ('AI-Net-Guard v5.10.3 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
+Log ('AI-Net-Guard v5.10.4 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
 Log ('user: ' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
 
 # ------------------------------------------------------------------ admin check
@@ -316,11 +316,24 @@ if ($dnsBaselineBroken -and (-not $ForceAllowOutbound)) {
     }
 }
 elseif ($dnsBackup -and $dnsBackup.Dns) {
-    $adapterPlan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsBackup.Dns) -CurrentAdapters $liveAdaptersAll -HotplugEntries $hpEntries
+    $curDnsMapBaseline = @{}
+    foreach ($a in $liveAdaptersAll) {
+        if (-not $a.InterfaceGuid) { continue }
+        try {
+            $curDnsMapBaseline[[string]$a.InterfaceGuid] = @((Get-DnsClientServerAddress -InterfaceAlias $a.Name -AddressFamily IPv4 -ErrorAction Stop).ServerAddresses)
+        }
+        catch { }
+    }
+    $adapterPlan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsBackup.Dns) -CurrentAdapters $liveAdaptersAll -HotplugEntries $hpEntries -BackupDir $BackupDir -CurrentDnsMap $curDnsMapBaseline
     $restoredOk = 0
     foreach ($item in $adapterPlan.ToRestore) {
         try {
-            if ($item.Source -in @('Baseline', 'BaselineLegacy')) {
+            if (($item.Source -in @('Baseline', 'BaselineLegacy')) -and $item.SkipDnsUserModified) {
+                $presMsg = 'DNS preserved (user modified after install): ' + $item.CurrentAlias + ' (' + $item.UserModifiedReason + ')'
+                Log $presMsg
+                $pendingActions.Add('adapter "' + $item.CurrentAlias + '" DNS preserved (modified by user after install): ' + $item.UserModifiedReason)
+            }
+            elseif ($item.Source -in @('Baseline', 'BaselineLegacy')) {
                 if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
                     Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction Stop
                     Log ('DNS restored (static, ' + $item.MatchKind + '): ' + $item.CurrentAlias + ' -> ' + (@($item.Ipv4Servers) -join ','))
@@ -798,7 +811,7 @@ else {
 try {
     $rbSummaryPath = Join-Path $LogDir ('rollback-result-' + $stamp + '.json')
     $rbSummaryObj = [pscustomobject]@{
-        Version        = '5.10.3'
+        Version        = '5.10.4'
         CompletedAt    = (Get-Date).ToString('o')
         ExitCode       = $rbExit
         BaselineStatus = $baselineState.Status

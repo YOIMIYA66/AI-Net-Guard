@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.3 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
+    AI-Net-Guard v5.10.4 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
 
 .DESCRIPTION
     Reads <Root>\backup\guard-policy.json (or -PolicyPath) and enforces all 17
@@ -505,7 +505,7 @@ $isFreshInstall = ($baselineState.Status -in @('NotInstalled', 'InstallInterrupt
 $modeLabel = if ($baselineState.Status -eq 'NotInstalled') { 'Initial Deployment' } elseif ($baselineState.Status -eq 'InstallInterrupted') { 'Resume Interrupted Deployment' } else { 'Incremental Update' }
 
 Write-Host ''
-Write-Host ('=== AI-Net-Guard v5.10.3 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
+Write-Host ('=== AI-Net-Guard v5.10.4 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
 Write-Note ('Root=' + $Root + '  V2rayNRoot=' + $V2rayNRoot + '  Preset=' + $policy.Preset + '  Baseline=' + $baselineState.Status)
 Add-ApplyStepRecord 'BaselineCheck' $baselineState.Status $modeLabel $baselineState.Status 'OK' $baselineState.Summary
 
@@ -919,27 +919,59 @@ else {
         }
         if ($policy.LockPhysicalDns) {
             $dnsLockedAdapters = @(Get-PhysicalAdaptersAll)
+            $dnsOkAdapters = New-Object System.Collections.Generic.List[object]
+            $dnsFailCount = 0
             foreach ($pa in $dnsLockedAdapters) {
-                try { Set-DnsClientServerAddress -InterfaceAlias $pa.Name -ServerAddresses $targetDns -ErrorAction SilentlyContinue } catch { }
+                try {
+                    Set-DnsClientServerAddress -InterfaceAlias $pa.Name -ServerAddresses $targetDns -ErrorAction Stop
+                    $dnsOkAdapters.Add($pa)
+                }
+                catch {
+                    $dnsFailCount++
+                    $applyErrors.Add('failed to lock DNS on ' + $pa.Name + ': ' + $_.Exception.Message)
+                    Write-Warn ('failed to lock DNS on ' + $pa.Name + ': ' + $_.Exception.Message)
+                }
             }
-            Update-ApplyAdapterOwnership -Adapters $dnsLockedAdapters -DnsServers @($targetDns)
-            Write-Ok ('LockPhysicalDns = ON (physical adapters locked to ' + $targetDns + ')')
+            Update-ApplyAdapterOwnership -Adapters $dnsOkAdapters.ToArray() -DnsServers @($targetDns)
+            if ($dnsFailCount -eq 0) {
+                Write-Ok ('LockPhysicalDns = ON (physical adapters locked to ' + $targetDns + ')')
+            }
+            else {
+                Write-Warn ('LockPhysicalDns = ON (locked=' + $dnsOkAdapters.Count + ', failed=' + $dnsFailCount + ')')
+            }
         }
         else {
             if ($dnsBackup -and $dnsBackup.Dns) {
-                $dnsRestorePlan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsBackup.Dns) -CurrentAdapters @(Get-PhysicalAdaptersAll)
+                $dnsRestorePlan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsBackup.Dns) -CurrentAdapters @(Get-PhysicalAdaptersAll) -BackupDir $BackupDir
+                $dnsRestoredOk = 0
+                $dnsRestoredFail = 0
                 foreach ($item in $dnsRestorePlan.ToRestore) {
                     try {
+                        if (($item.Source -in @('Baseline', 'BaselineLegacy')) -and $item.SkipDnsUserModified) {
+                            Write-Warn ('DNS preserved (user modified after install): ' + $item.CurrentAlias + ' (' + $item.UserModifiedReason + ')')
+                            continue
+                        }
                         if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
-                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction SilentlyContinue
+                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction Stop
                         }
                         else {
-                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ResetServerAddresses -ErrorAction SilentlyContinue
+                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ResetServerAddresses -ErrorAction Stop
                         }
+                        $dnsRestoredOk++
                     }
-                    catch { }
+                    catch {
+                        $dnsRestoredFail++
+                        $applyErrors.Add('failed to restore DNS on ' + $item.CurrentAlias + ': ' + $_.Exception.Message)
+                        Write-Warn ('failed to restore DNS on ' + $item.CurrentAlias + ': ' + $_.Exception.Message)
+                    }
                 }
-                Write-Ok ('LockPhysicalDns = OFF (restored original DNS by GUID: restored=' + $dnsRestorePlan.RestoredCount + ', disconnected=' + $dnsRestorePlan.DisconnectedCount + ')')
+                $dnsOffSummary = 'restored=' + $dnsRestoredOk + ', disconnected=' + $dnsRestorePlan.DisconnectedCount + ', user_modified_preserved=' + $dnsRestorePlan.UserModifiedDnsCount
+                if ($dnsRestoredFail -eq 0) {
+                    Write-Ok ('LockPhysicalDns = OFF (restored original DNS by GUID: ' + $dnsOffSummary + ')')
+                }
+                else {
+                    Write-Warn ('LockPhysicalDns = OFF (restore incomplete: ok=' + $dnsRestoredOk + ', failed=' + $dnsRestoredFail + '; ' + $dnsOffSummary + ')')
+                }
             }
             else {
                 $physOff = @(Get-PhysicalAdaptersAll)
@@ -949,20 +981,33 @@ else {
                     try { $curDnsMapOff[[string]$pa.InterfaceGuid] = @((Get-DnsClientServerAddress -InterfaceAlias $pa.Name -AddressFamily IPv4 -ErrorAction Stop).ServerAddresses) } catch { }
                 }
                 $ownOffPlan = Resolve-GuardOwnershipFallbackPlan -BackupDir $BackupDir -CurrentAdapters $physOff -CurrentDnsMap $curDnsMapOff
+                $dnsRestoredOk = 0
+                $dnsRestoredFail = 0
                 foreach ($item in $ownOffPlan.ToRestore) {
                     try {
                         if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
-                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction SilentlyContinue
+                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction Stop
                         }
                         else {
-                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ResetServerAddresses -ErrorAction SilentlyContinue
+                            Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ResetServerAddresses -ErrorAction Stop
                         }
-                    } catch { }
+                        $dnsRestoredOk++
+                    }
+                    catch {
+                        $dnsRestoredFail++
+                        $applyErrors.Add('failed to restore DNS on ' + $item.CurrentAlias + ': ' + $_.Exception.Message)
+                        Write-Warn ('failed to restore DNS on ' + $item.CurrentAlias + ': ' + $_.Exception.Message)
+                    }
                 }
                 foreach ($item in (@($ownOffPlan.UserModified) + @($ownOffPlan.NeedsConfirmation))) {
                     Write-Warn ('LockPhysicalDns = OFF: preserved DNS on "' + $item.CurrentAlias + '" (' + $item.Classification + '): ' + $item.Reason)
                 }
-                Write-Ok ('LockPhysicalDns = OFF (no DNS baseline; ' + $ownOffPlan.Summary + ')')
+                if ($dnsRestoredFail -eq 0) {
+                    Write-Ok ('LockPhysicalDns = OFF (no DNS baseline; restored=' + $dnsRestoredOk + '; ' + $ownOffPlan.Summary + ')')
+                }
+                else {
+                    Write-Warn ('LockPhysicalDns = OFF (no DNS baseline; restore incomplete: ok=' + $dnsRestoredOk + ', failed=' + $dnsRestoredFail + '; ' + $ownOffPlan.Summary + ')')
+                }
             }
         }
     }
@@ -1507,48 +1552,79 @@ if ($applyExitCode -eq 0) {
     try { Clear-DnsClientCache -ErrorAction SilentlyContinue } catch { }
     ipconfig.exe /flushdns | Out-Null
 
-    if ($pendingRollbackCancel) {
-        if ($applyErrors.Count -eq 0) {
-            $rbTask = Get-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -ErrorAction SilentlyContinue
-            if ($rbTask) {
-                try {
-                    Unregister-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -Confirm:$false -ErrorAction Stop
-                    $rbAfter = Get-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -ErrorAction SilentlyContinue
-                    if ($rbAfter) {
-                        throw 'AI-Guard-Test-Rollback still registered after Unregister-ScheduledTask'
-                    }
-                    Write-Ok 'auto-rollback safety timer cancelled (deployment verified & committed)'
-                }
-                catch {
-                    $applyErrors.Add('failed to unregister AI-Guard-Test-Rollback: ' + $_.Exception.Message)
-                    Write-Warn ('failed to unregister AI-Guard-Test-Rollback (auto-rollback may still fire!): ' + $_.Exception.Message)
-                }
-            }
-        }
-        else {
+    $policyCommittedOk = $false
+    if ($applyErrors.Count -gt 0) {
+        $applyExitCode = 5
+        if ($pendingRollbackCancel) {
             $timerStill = Get-GuardRollbackTimerState
             Write-Warn ('Keeping AI-Guard-Test-Rollback safety timer armed (' + $timerStill.Detail + ') because finalization had errors!')
         }
     }
+    else {
+        $finalizeRes = Invoke-GuardFinalizePolicyCommit -CommitPolicyHook $txCommitPolicy -ShouldCancelRollback ([bool]$pendingRollbackCancel) -CancelRollbackHook {
+            $rbTask = Get-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -ErrorAction SilentlyContinue
+            if ($rbTask) {
+                Unregister-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -Confirm:$false -ErrorAction Stop
+                $rbAfter = Get-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -ErrorAction SilentlyContinue
+                if ($rbAfter) {
+                    throw 'AI-Guard-Test-Rollback still registered after Unregister-ScheduledTask'
+                }
+                Write-Ok 'auto-rollback safety timer cancelled (deployment verified & committed)'
+            }
+        }
+
+        if (-not $finalizeRes.PolicyCommitted) {
+            $applyExitCode = 5
+            Add-ApplyStepRecord 'PolicyCommit' 'Staged' 'Committed' 'Failed' 'Failed' $finalizeRes.ErrorMessage
+            Write-Host ('[FAILED] AI-Net-Guard v5.10.4 failed while committing last-good policy: ' + $finalizeRes.ErrorMessage) -ForegroundColor Red
+            if ($pendingRollbackCancel) {
+                Write-Warn 'AI-Guard-Test-Rollback safety timer remains armed because the final policy commit failed.'
+            }
+        }
+        else {
+            $policyCommittedOk = $true
+            Add-ApplyStepRecord 'PolicyCommit' 'Staged' 'Committed' 'Committed' 'OK'
+            if ($finalizeRes.Stage -eq 'CancelRollback') {
+                $applyErrors.Add('failed to unregister AI-Guard-Test-Rollback: ' + $finalizeRes.ErrorMessage)
+                $applyExitCode = 5
+                Write-Warn ('failed to unregister AI-Guard-Test-Rollback (auto-rollback may still fire!): ' + $finalizeRes.ErrorMessage)
+            }
+            else {
+                try {
+                    $syncPend = Sync-GuardPendingAdapterRestoreOnDeploy -BackupDir $BackupDir -ManagedAdapters @(Get-PhysicalAdaptersAll)
+                    if ($syncPend.RetainedCount -gt 0) {
+                        Write-Note ('retained ' + $syncPend.RetainedCount + ' offline pending adapter restore record(s) in pending-adapter-restore.json')
+                    }
+                }
+                catch {
+                    Write-Warn ('pending adapter restore sync failed: ' + $_.Exception.Message)
+                }
+            }
+        }
+    }
 
     if ($pendingAclUnlock) {
-        $remainingSysTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'AI-Guard*' })
-        if ($remainingSysTasks.Count -gt 0) {
-            $remNames = ($remainingSysTasks | ForEach-Object { $_.TaskName }) -join ', '
-            $applyErrors.Add('refused to unlock install ACL while SYSTEM tasks remain registered: ' + $remNames)
-            Write-Warn ('Refused HardenInstallAcl=OFF while SYSTEM tasks still exist: ' + $remNames)
-        }
-        elseif ($applyErrors.Count -gt 0) {
+        if (($applyErrors.Count -gt 0) -or (-not $policyCommittedOk)) {
             Write-Warn 'Skipping HardenInstallAcl=OFF because policy application encountered errors'
         }
         else {
-            try {
-                Invoke-GuardChild -ScriptPath $aclScript -ChildArgs @('-Root', $Root, '-Undo') -Label '13-harden-acl.ps1 -Undo' | Out-Null
-                Write-Ok ('HardenInstallAcl = OFF (all SYSTEM tasks removed; restored inherited permissions on ' + $Root + ')')
+            $remainingSysTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'AI-Guard*' })
+            if ($remainingSysTasks.Count -gt 0) {
+                $remNames = ($remainingSysTasks | ForEach-Object { $_.TaskName }) -join ', '
+                $applyErrors.Add('refused to unlock install ACL while SYSTEM tasks remain registered: ' + $remNames)
+                Write-Warn ('Refused HardenInstallAcl=OFF while SYSTEM tasks still exist: ' + $remNames)
+                $applyExitCode = 5
             }
-            catch {
-                $applyErrors.Add($_.Exception.Message)
-                Write-Warn ('ACL unlock failed: ' + $_.Exception.Message)
+            else {
+                try {
+                    Invoke-GuardChild -ScriptPath $aclScript -ChildArgs @('-Root', $Root, '-Undo') -Label '13-harden-acl.ps1 -Undo' | Out-Null
+                    Write-Ok ('HardenInstallAcl = OFF (all SYSTEM tasks removed; restored inherited permissions on ' + $Root + ')')
+                }
+                catch {
+                    $applyErrors.Add($_.Exception.Message)
+                    Write-Warn ('ACL unlock failed: ' + $_.Exception.Message)
+                    $applyExitCode = 5
+                }
             }
         }
     }
@@ -1557,25 +1633,11 @@ if ($applyExitCode -eq 0) {
     Write-Host ''
     if ($applyErrors.Count -gt 0) {
         $applyExitCode = 5
-        Write-Host ('[FAILED] AI-Net-Guard v5.10.3 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
+        Write-Host ('[FAILED] AI-Net-Guard v5.10.4 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
         foreach ($ae in $applyErrors) { Write-Host ('  - ' + $ae) -ForegroundColor Red }
     }
-    else {
-        # Commit policy (persist last-good and mark PolicyCommitted=$true) ONLY after zero errors
-        try {
-            & $txCommitPolicy
-            Add-ApplyStepRecord 'PolicyCommit' 'Staged' 'Committed' 'Committed' 'OK'
-            Write-Host '[SUCCESS] AI-Net-Guard v5.10.3 configuration applied successfully.' -ForegroundColor Green
-            $stalePendingPath = Join-Path $BackupDir 'pending-adapter-restore.json'
-            if (Test-Path -LiteralPath $stalePendingPath) {
-                Remove-Item -LiteralPath $stalePendingPath -Force -ErrorAction SilentlyContinue
-            }
-        }
-        catch {
-            $applyExitCode = 5
-            Add-ApplyStepRecord 'PolicyCommit' 'Staged' 'Committed' 'Failed' 'Failed' $_.Exception.Message
-            Write-Host ('[FAILED] AI-Net-Guard v5.10.3 failed while committing last-good policy: ' + $_.Exception.Message) -ForegroundColor Red
-        }
+    elseif ($applyExitCode -eq 0) {
+        Write-Host '[SUCCESS] AI-Net-Guard v5.10.4 configuration applied successfully.' -ForegroundColor Green
     }
 }
 }

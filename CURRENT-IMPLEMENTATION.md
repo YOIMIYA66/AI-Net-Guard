@@ -1065,3 +1065,18 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
    - 新增 `Invoke-GuardPendingAdapterReplay` 与 `07-mode.ps1 -ReplayPendingAdapters`，支持离线 USB 网卡重连后按 GUID 补执行恢复并收缩/删除 `pending-adapter-restore.json`。
 5. **R12 退出码语义门禁升级与 R13–R16 / R18–R21 行为测试（P1，`tests/test-recovery-reliability.ps1`）**：
    - 强化 R12d 对双语 README `verify-leak-test.ps1` 退出码 `0/1/2/3` 完整语义及 `Emergency-Rescue.bat` 归属账本的断言；新增 R13–R16、R18–R21 隔离沙箱行为测试，并在 `docs/releases/v5.10.3.md` 如实披露未在非提权沙箱执行的整机场景（R17/R22/R23/R24）。
+
+---
+
+### 16.33 v5.10.4：Maintenance & Stability 功能冻结收尾版（2026-12-14）
+
+完成最后三处恢复边界缺陷与两处状态细节修正，正式冻结功能并转入长期维护阶段：
+
+1. **先持久化策略再注销回滚定时器（P0，`scripts/lib-guard-recovery.ps1`、`scripts/14-apply-policy.ps1`）**：
+   - 新增 `Invoke-GuardFinalizePolicyCommit`，确保 `& $txCommitPolicy` 落盘成功后再执行 `Unregister-ScheduledTask 'AI-Guard-Test-Rollback'`；策略提交失败时保持 45 分钟自动回滚定时器武装状态并退出 `5`（补 `R09d`）。
+2. **正常基线卸载与快速救援保留用户后改 DNS（P1，`scripts/lib-guard-recovery.ps1`、`09-rollback.ps1`、`19-emergency-rescue.ps1`、`14-apply-policy.ps1`）**：
+   - `Resolve-GuardAdapterRestorePlan` 新增可选 `-BackupDir` / `-CurrentDnsMap` 复用 `adapter-ownership.json` 比对 `LastWrittenDns`；检测到用户安装后手动改过 DNS 时置 `SkipDnsUserModified = $true`，保留用户 DNS 并输出 `PENDING_ACTION`（仍正常恢复 IPv6 绑定，补 `R18b`）。
+3. **重装保留离线 USB 待恢复记录（P1，`scripts/lib-guard-recovery.ps1`、`scripts/14-apply-policy.ps1`）**：
+   - 新增 `Sync-GuardPendingAdapterRestoreOnDeploy` 替换无条件删除 `pending-adapter-restore.json`，仅清理已在线由新部署接管的网卡条目，保留仍离线设备记录（补 `R19d`）。
+4. **收尾细节（`scripts/14-apply-policy.ps1`、`gui/build.ps1`）**：
+   - 增量 `LockPhysicalDns`（ON/OFF）改为 `-ErrorAction Stop` 统计真实成功/失败数并上报 `$applyErrors`；更新 `gui/build.ps1` 门禁日志文案去除过时的 `R01-R12` 字样。

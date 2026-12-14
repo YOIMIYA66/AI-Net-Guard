@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.3 - build standalone zero-dependency Windows native GUI executable (dist\AI-Net-Guard.exe).
+    AI-Net-Guard v5.10.4 - build standalone zero-dependency Windows native GUI executable (dist\AI-Net-Guard.exe).
 
 .DESCRIPTION
     1. Verifies pure-ASCII encoding & PowerShell AST syntax across all *.ps1 scripts.
@@ -103,10 +103,10 @@ if (Test-Path -LiteralPath $tSysProxyTest) {
     }
 }
 
-# ------------------------------------------------------------------ 1e. Recovery reliability & R01-R12 acceptance gate
+# ------------------------------------------------------------------ 1e. Recovery reliability regression gate
 $tRecoveryTest = Join-Path $RepoRoot 'tests\test-recovery-reliability.ps1'
 if (Test-Path -LiteralPath $tRecoveryTest) {
-    Write-BuildStep 'running recovery reliability & R01-R12 acceptance test (tests\test-recovery-reliability.ps1)'
+    Write-BuildStep 'running recovery reliability regression tests (tests\test-recovery-reliability.ps1)'
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tRecoveryTest
     if ($LASTEXITCODE -ne 0) {
         throw ('recovery reliability regression test failed (exit ' + $LASTEXITCODE + ')')
