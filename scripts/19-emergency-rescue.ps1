@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.6 - three-tier offline emergency network rescue tool.
+    AI-Net-Guard v5.10.7 - three-tier offline emergency network rescue tool.
 
 .DESCRIPTION
     Replaces destructive one-shot reset with three explicit recovery tiers:
@@ -76,7 +76,7 @@ foreach ($cand in @((Join-Path $PSScriptRoot 'lib-guard-common.ps1'), (Join-Path
 }
 if ($libCommon) { . $libCommon }
 
-Write-RescueLog ('=== AI-Net-Guard v5.10.6 Emergency Rescue (Mode=' + $Mode + ', Root=' + $Root + ') ===') 'Cyan'
+Write-RescueLog ('=== AI-Net-Guard v5.10.7 Emergency Rescue (Mode=' + $Mode + ', Root=' + $Root + ') ===') 'Cyan'
 
 # ------------------------------------------------------------------ Mode 2: Full Uninstall
 if ($Mode -eq 'Uninstall') {
@@ -91,10 +91,26 @@ if ($Mode -eq 'Uninstall') {
     Write-RescueLog ('[+] delegating full uninstall to ' + $rbScript) 'Cyan'
     $psExe = (Get-Process -Id $PID).Path
     if (-not $psExe -or -not (Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
-    & $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rbScript -Root $Root
+    $rbPending = New-Object System.Collections.Generic.List[string]
+    & $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rbScript -Root $Root | ForEach-Object {
+        $lineText = [string]$_
+        Write-Host $lineText
+        if ($lineText -match 'PENDING_ACTION:\s*(.+)$') {
+            $pItem = $Matches[1].Trim()
+            if ($pItem) { $rbPending.Add($pItem) }
+        }
+    }
     $rbCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 1 }
     if ($rbCode -eq 0) {
-        Write-RescueLog 'VERDICT: RECOVERED (full baseline uninstall completed)' 'Green'
+        if ($rbPending.Count -gt 0) {
+            Write-RescueLog ('VERDICT: RECOVERED_WITH_PENDING (full baseline uninstall completed with ' + $rbPending.Count + ' pending confirmation item(s))') 'Yellow'
+            foreach ($pi in $rbPending) {
+                Write-RescueLog ('  PENDING_ACTION: ' + $pi) 'Yellow'
+            }
+        }
+        else {
+            Write-RescueLog 'VERDICT: RECOVERED (full baseline uninstall completed)' 'Green'
+        }
     }
     else {
         Write-RescueLog ('VERDICT: PARTIAL_RECOVERY (09-rollback.ps1 exited ' + $rbCode + '; backups preserved under ' + $BackupDir + ')') 'Yellow'
@@ -283,8 +299,11 @@ if ($Mode -eq 'Quick') {
                 }
                 $plan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsObj.Dns) -CurrentAdapters $curAdapters -HotplugEntries $hpEntries -BackupDir $BackupDir -CurrentDnsMap $curDnsMap
                 $restoredItems = New-Object System.Collections.Generic.List[object]
+                $dnsUnreadablePending = New-Object System.Collections.Generic.List[object]
                 foreach ($item in $plan.ToRestore) {
                     try {
+                        $itemDnsUnreadable = (($item.Source -in @('Baseline', 'BaselineLegacy')) -and $item.SkipDnsUserModified -and
+                            $item.PSObject.Properties['UserModifiedClassification'] -and ([string]$item.UserModifiedClassification -eq 'DnsUnreadable'))
                         if (($item.Source -in @('Baseline', 'BaselineLegacy')) -and (-not $item.SkipDnsUserModified)) {
                             if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
                                 Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction Stop
@@ -297,7 +316,22 @@ if ($Mode -eq 'Quick') {
                             if ($item.Ipv6Binding) { Enable-NetAdapterBinding -Name $item.CurrentAlias -ComponentID 'ms_tcpip6' -ErrorAction Stop }
                             else { Disable-NetAdapterBinding -Name $item.CurrentAlias -ComponentID 'ms_tcpip6' -ErrorAction Stop }
                         }
-                        $restoredItems.Add($item)
+                        if ($itemDnsUnreadable) {
+                            $dnsUnreadablePending.Add([pscustomobject]@{
+                                OriginalName  = if ($item.PSObject.Properties['OriginalName'] -and $item.OriginalName) { [string]$item.OriginalName } else { [string]$item.CurrentAlias }
+                                InterfaceGuid = if ($item.PSObject.Properties['InterfaceGuid']) { [string]$item.InterfaceGuid } else { '' }
+                                Description   = if ($item.PSObject.Properties['Description']) { [string]$item.Description } else { '' }
+                                WasStatic     = [bool]$item.WasStatic
+                                Ipv4Servers   = [string[]]@($item.Ipv4Servers)
+                                HasIpv6State  = $false
+                                Ipv6Binding   = $null
+                                Source        = [string]$item.Source
+                                Reason        = 'current DNS unreadable during quick rescue; retained for DNS retry'
+                            })
+                        }
+                        else {
+                            $restoredItems.Add($item)
+                        }
                     }
                     catch { $errs += ($item.CurrentAlias + ': ' + $_.Exception.Message) }
                 }
@@ -305,13 +339,22 @@ if ($Mode -eq 'Quick') {
                     $umCls = if ($um.PSObject.Properties['Classification'] -and $um.Classification) { [string]$um.Classification } else { 'OwnedUserModified' }
                     Write-RescueLog ('PENDING_ACTION: adapter "' + $um.CurrentAlias + '" DNS left untouched (' + $umCls + '): ' + $um.Reason) 'Yellow'
                 }
-                if ($plan.DisconnectedCount -gt 0 -or $restoredItems.Count -gt 0) {
-                    [void](Merge-GuardPendingAdapterRestore -BackupDir $BackupDir -NewPendingItems $plan.DisconnectedPending -RestoredItems $restoredItems.ToArray() -DnsBackupPath $bState.DnsPath)
+                $allQuickPending = @($plan.DisconnectedPending) + @($dnsUnreadablePending.ToArray())
+                $mergedPendingCount = $allQuickPending.Count
+                if ($allQuickPending.Count -gt 0 -or $restoredItems.Count -gt 0) {
+                    $mQuick = Merge-GuardPendingAdapterRestore -BackupDir $BackupDir -NewPendingItems $allQuickPending -RestoredItems $restoredItems.ToArray() -DnsBackupPath $bState.DnsPath
+                    if ($mQuick.PSObject.Properties['ReadFailed'] -and $mQuick.ReadFailed) {
+                        Write-RescueLog ('WARNING: ' + $mQuick.ErrorMessage) 'Yellow'
+                        $errs += $mQuick.ErrorMessage
+                    }
+                    elseif ($mQuick.TotalPendingCount -ge 0) {
+                        $mergedPendingCount = $mQuick.TotalPendingCount
+                    }
                 }
                 if ($errs.Count -gt 0) { throw ($errs -join '; ') }
                 return [pscustomobject]@{
                     Status = 'OK'
-                    Detail = ('restored=' + $plan.RestoredCount + ', disconnected_pending=' + $plan.DisconnectedCount + ', needs_confirmation=' + $plan.ConfirmationCount + ', user_modified_preserved=' + $plan.UserModifiedDnsCount)
+                    Detail = ('restored=' + $restoredItems.Count + ', pending_retry=' + $mergedPendingCount + ', needs_confirmation=' + $plan.ConfirmationCount + ', user_modified_preserved=' + $plan.UserModifiedDnsCount)
                 }
             }
             else {

@@ -1,8 +1,8 @@
-# AI-Net-Guard v5.10.6 - shared recovery, baseline integrity, adapter GUID matching,
+# AI-Net-Guard v5.10.7 - shared recovery, baseline integrity, adapter GUID matching,
 # scoped system proxy management, commit orchestration, and rescue engine helpers.
 # Pure ASCII script. Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
-$script:GuardRecoveryVersion = '5.10.6'
+$script:GuardRecoveryVersion = '5.10.7'
 $script:GuardBaselineSchemaVersion = 2
 
 function Write-GuardUtf8NoBomAtomic {
@@ -1193,13 +1193,44 @@ function Merge-GuardPendingAdapterRestore {
     if (Test-Path -LiteralPath $existingPath) {
         try {
             $raw = [System.IO.File]::ReadAllText($existingPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+            if ([string]::IsNullOrWhiteSpace($raw)) {
+                throw 'pending-adapter-restore.json is empty'
+            }
             $obj = $raw | ConvertFrom-Json -ErrorAction Stop
-            if ($obj -and $obj.PSObject.Properties['Adapters'] -and $obj.Adapters) { $existingItems = @($obj.Adapters) }
-            if ($obj -and $obj.PSObject.Properties['DnsBackupPath']) { $existingDnsBackupPath = [string]$obj.DnsBackupPath }
+            if ($null -eq $obj -or -not ($obj -is [psobject]) -or -not ($obj.PSObject.Properties.Name -contains 'Adapters')) {
+                throw 'pending-adapter-restore.json missing required Adapters field'
+            }
+            if ($null -eq $obj.Adapters -or ($obj.Adapters -is [string]) -or ($obj.Adapters -is [ValueType])) {
+                throw 'pending-adapter-restore.json has invalid Adapters field'
+            }
+            $existingItems = @($obj.Adapters)
+            foreach ($chkItem in $existingItems) {
+                $hasId = ($null -ne $chkItem) -and ($chkItem -is [psobject]) -and (
+                    ($chkItem.PSObject.Properties['InterfaceGuid'] -and -not [string]::IsNullOrWhiteSpace([string]$chkItem.InterfaceGuid)) -or
+                    ($chkItem.PSObject.Properties['OriginalName'] -and -not [string]::IsNullOrWhiteSpace([string]$chkItem.OriginalName)) -or
+                    ($chkItem.PSObject.Properties['Name'] -and -not [string]::IsNullOrWhiteSpace([string]$chkItem.Name))
+                )
+                if (-not $hasId) {
+                    throw 'pending-adapter-restore.json contains malformed adapter entry'
+                }
+            }
+            if ($obj.PSObject.Properties['PendingCount'] -and $null -ne $obj.PendingCount) {
+                $declaredCount = [int]$obj.PendingCount
+                if ($declaredCount -ne $existingItems.Count) {
+                    throw ('pending-adapter-restore.json PendingCount mismatch (declared=' + $declaredCount + ', actual=' + $existingItems.Count + ')')
+                }
+            }
+            if ($obj.PSObject.Properties['DnsBackupPath']) { $existingDnsBackupPath = [string]$obj.DnsBackupPath }
         }
         catch {
-            $existingItems = @()
-            $existingDnsBackupPath = ''
+            return [pscustomobject]@{
+                Path              = $existingPath
+                TotalPendingCount = -1
+                CarriedOverCount  = 0
+                Items             = [object[]]@()
+                ReadFailed        = $true
+                ErrorMessage      = ('failed to read/parse existing pending-adapter-restore.json (file preserved): ' + $_.Exception.Message)
+            }
         }
     }
 
@@ -1268,6 +1299,8 @@ function Merge-GuardPendingAdapterRestore {
         TotalPendingCount = $merged.Count
         CarriedOverCount  = $carriedOver
         Items             = [object[]]$merged.ToArray()
+        ReadFailed        = $false
+        ErrorMessage      = ''
     }
 }
 
@@ -1414,7 +1447,15 @@ function Invoke-GuardPendingAdapterReplay {
                 }
             }
             if ($dnsUnreadable) {
-                $remaining.Add($item)
+                $retryItem = [ordered]@{}
+                foreach ($prop in $item.PSObject.Properties) {
+                    $retryItem[$prop.Name] = $prop.Value
+                }
+                if ($hasIpv6) {
+                    $retryItem['Ipv6Binding'] = $null
+                    if ($retryItem.Contains('HasIpv6State')) { $retryItem['HasIpv6State'] = $false }
+                }
+                $remaining.Add([pscustomobject]$retryItem)
             }
             else {
                 $restored.Add($alias + ' [' + $g + ']')
@@ -2564,7 +2605,18 @@ function Get-GuardRollbackTimerState {
     }
 
     try {
-        $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        $task = $null
+        try {
+            $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+        }
+        catch {
+            $errMsg = [string]$_.Exception.Message
+            $fqid = if ($_.FullyQualifiedErrorId) { [string]$_.FullyQualifiedErrorId } else { '' }
+            if ($fqid -match 'ObjectNotFound|CmdletizationQuery_NotFound' -or $errMsg -match '(?i)No MSFT_ScheduledTask objects found') {
+                return [pscustomobject]@{ Armed = $false; Verified = $true; Enabled = $false; ExpiresAt = $null; Detail = 'task not registered' }
+            }
+            return [pscustomobject]@{ Armed = $false; Verified = $false; Enabled = $false; ExpiresAt = $null; Detail = ('readback failed: ' + $errMsg) }
+        }
         if (-not $task) {
             return [pscustomobject]@{ Armed = $false; Verified = $true; Enabled = $false; ExpiresAt = $null; Detail = 'task not registered' }
         }
@@ -2606,28 +2658,45 @@ function Resolve-GuardRetryRollbackVerification {
 
     if ($AlreadyPendingCancel) {
         return [pscustomobject]@{
-            TimerWasArmed      = $false
-            VerificationRan    = $false
+            TimerWasArmed        = $false
+            TimerVerified        = $true
+            VerificationRan      = $false
             ShouldCancelRollback = $true
-            VerificationFailed = $false
-            Forced             = $false
-            VerifyResult       = $null
-            FailureMessage     = ''
-            TimerDetail        = ''
+            VerificationFailed   = $false
+            Forced               = $false
+            VerifyResult         = $null
+            FailureMessage       = ''
+            TimerDetail          = ''
         }
     }
 
     $timerSt = if ($null -ne $TimerStateHook) { & $TimerStateHook } else { Get-GuardRollbackTimerState }
+    $timerVerified = ($null -ne $timerSt) -and ((-not $timerSt.PSObject.Properties['Verified']) -or [bool]$timerSt.Verified)
+    if (-not $timerVerified) {
+        $unvDetail = if ($timerSt -and $timerSt.PSObject.Properties['Detail'] -and $timerSt.Detail) { [string]$timerSt.Detail } else { 'rollback timer state query failed' }
+        return [pscustomobject]@{
+            TimerWasArmed        = $false
+            TimerVerified        = $false
+            VerificationRan      = $false
+            ShouldCancelRollback = $false
+            VerificationFailed   = $false
+            Forced               = $false
+            VerifyResult         = $null
+            FailureMessage       = $unvDetail
+            TimerDetail          = $unvDetail
+        }
+    }
     if (-not ($timerSt -and $timerSt.Armed)) {
         return [pscustomobject]@{
-            TimerWasArmed      = $false
-            VerificationRan    = $false
+            TimerWasArmed        = $false
+            TimerVerified        = $true
+            VerificationRan      = $false
             ShouldCancelRollback = $false
-            VerificationFailed = $false
-            Forced             = $false
-            VerifyResult       = $null
-            FailureMessage     = ''
-            TimerDetail        = $(if ($timerSt) { [string]$timerSt.Detail } else { '' })
+            VerificationFailed   = $false
+            Forced               = $false
+            VerifyResult         = $null
+            FailureMessage       = ''
+            TimerDetail          = $(if ($timerSt) { [string]$timerSt.Detail } else { '' })
         }
     }
 
@@ -2650,37 +2719,40 @@ function Resolve-GuardRetryRollbackVerification {
 
     if ($depVer -and $depVer.CanCommit) {
         return [pscustomobject]@{
-            TimerWasArmed      = $true
-            VerificationRan    = $true
+            TimerWasArmed        = $true
+            TimerVerified        = $true
+            VerificationRan      = $true
             ShouldCancelRollback = $true
-            VerificationFailed = $false
-            Forced             = $false
-            VerifyResult       = $depVer
-            FailureMessage     = ''
-            TimerDetail        = [string]$timerSt.Detail
+            VerificationFailed   = $false
+            Forced               = $false
+            VerifyResult         = $depVer
+            FailureMessage       = ''
+            TimerDetail          = [string]$timerSt.Detail
         }
     }
     if ($ForceCommit) {
         return [pscustomobject]@{
-            TimerWasArmed      = $true
-            VerificationRan    = $true
+            TimerWasArmed        = $true
+            TimerVerified        = $true
+            VerificationRan      = $true
             ShouldCancelRollback = $true
-            VerificationFailed = $false
-            Forced             = $true
-            VerifyResult       = $depVer
-            FailureMessage     = $failMsg
-            TimerDetail        = [string]$timerSt.Detail
+            VerificationFailed   = $false
+            Forced               = $true
+            VerifyResult         = $depVer
+            FailureMessage       = $failMsg
+            TimerDetail          = [string]$timerSt.Detail
         }
     }
     return [pscustomobject]@{
-        TimerWasArmed      = $true
-        VerificationRan    = $true
+        TimerWasArmed        = $true
+        TimerVerified        = $true
+        VerificationRan      = $true
         ShouldCancelRollback = $false
-        VerificationFailed = $true
-        Forced             = $false
-        VerifyResult       = $depVer
-        FailureMessage     = $failMsg
-        TimerDetail        = [string]$timerSt.Detail
+        VerificationFailed   = $true
+        Forced               = $false
+        VerifyResult         = $depVer
+        FailureMessage       = $failMsg
+        TimerDetail          = [string]$timerSt.Detail
     }
 }
 
@@ -2888,7 +2960,8 @@ function Invoke-GuardCommitFlow {
         [scriptblock]$InstallTasksHook = $null,
         [scriptblock]$VerifyTasksHook = $null,
         [scriptblock]$CancelRollbackHook = $null,
-        [scriptblock]$VerifyRollbackRemovedHook = $null
+        [scriptblock]$VerifyRollbackRemovedHook = $null,
+        [scriptblock]$TimerStateHook = $null
     )
 
     $backupDir = Join-Path $Root 'backup'
@@ -3029,8 +3102,12 @@ function Invoke-GuardCommitFlow {
             & $CancelRollbackHook
         }
         else {
-            $rbTask = Get-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -ErrorAction SilentlyContinue
-            if ($rbTask) {
+            $rbPre = if ($null -ne $TimerStateHook) { & $TimerStateHook } else { Get-GuardRollbackTimerState -TaskName 'AI-Guard-Test-Rollback' }
+            if (-not $rbPre -or (-not $rbPre.Verified)) {
+                $preDet = if ($rbPre -and $rbPre.PSObject.Properties['Detail']) { [string]$rbPre.Detail } else { 'timer state query failed' }
+                throw ('cannot verify AI-Guard-Test-Rollback before cancel: ' + $preDet)
+            }
+            if ($rbPre.Armed -or $rbPre.Detail -ne 'task not registered') {
                 Unregister-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -Confirm:$false -ErrorAction Stop
             }
         }
@@ -3039,7 +3116,12 @@ function Invoke-GuardCommitFlow {
             $removedOk = [bool](& $VerifyRollbackRemovedHook)
         }
         else {
-            $removedOk = ($null -eq (Get-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -ErrorAction SilentlyContinue))
+            $rbPost = if ($null -ne $TimerStateHook) { & $TimerStateHook } else { Get-GuardRollbackTimerState -TaskName 'AI-Guard-Test-Rollback' }
+            if (-not $rbPost -or (-not $rbPost.Verified)) {
+                $postDet = if ($rbPost -and $rbPost.PSObject.Properties['Detail']) { [string]$rbPost.Detail } else { 'timer state query failed' }
+                throw ('cannot verify AI-Guard-Test-Rollback removal: ' + $postDet)
+            }
+            $removedOk = (-not $rbPost.Armed) -and ($rbPost.Detail -eq 'task not registered')
         }
         if (-not $removedOk) {
             throw 'AI-Guard-Test-Rollback still registered after cancellation'

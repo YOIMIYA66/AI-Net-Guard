@@ -1104,3 +1104,14 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
    - `Resolve-GuardAdapterRestorePlan` 透传 `UserModifiedClassification`（`OwnedUserModified` / `DnsUnreadable`）；`09-rollback.ps1` 正常卸载保留 DNS 时同步记录 `PENDING_ACTION:` 前缀并区分原因，避免 GUI 误报“已完整恢复”（补 `R18d`）。
 2. **USB 网卡重放遇 `DnsUnreadable` 保留重试机会（`scripts/lib-guard-recovery.ps1`）**：
    - `Invoke-GuardPendingAdapterReplay` 仅在 `OwnedUserModified` 时清除待恢复记录；当当前 DNS 暂时不可读（`DnsUnreadable`）时保留在 `pending-adapter-restore.json` 中供下次重放继续恢复（补 `R19f`）。
+
+---
+
+### 16.36 v5.10.7：冻结前最终维护补丁——F01–F06 边界收口（2026-12-14）
+
+集中收口最终静态评审确认的 6 项异常与一致性边界，随后冻结功能进入长期按需维护期：
+
+1. **回滚任务查询状态区分（F01，`scripts/lib-guard-recovery.ps1`、`14-apply-policy.ps1`）**：`Get-GuardRollbackTimerState` 区分 `ObjectNotFound`（`Verified=$true`）与查询失败（`Verified=$false`）；`Resolve-GuardRetryRollbackVerification` 透传 `TimerVerified`，状态未知时阻止静默报成功（补 `R09f`）。
+2. **损坏待恢复 JSON 保护（F02，`scripts/lib-guard-recovery.ps1`、`09-rollback.ps1`、`19-emergency-rescue.ps1`）**：`Merge-GuardPendingAdapterRestore` 读取/解析失败时保留原文件并返回 `ReadFailed=$true`，阻止覆写/删除与元数据误清理（补 `R19g`）。
+3. **DNS 重试不重复写 IPv6 + 三入口一致（F03/F04）**：`Invoke-GuardPendingAdapterReplay` 在 IPv6 恢复后仅保留 `Ipv6Binding=$null` 的 DNS 重试项；`09-rollback.ps1` 与 `19-emergency-rescue.ps1` 同样不再将 `DnsUnreadable` 计入 `$restoredItems`（强化 `R19f`、补 `R18e`）。
+4. **提示文案与应急卸载待确认反馈（F05/F06，`07-mode.ps1`、`14-apply-policy.ps1`、`19-emergency-rescue.ps1`、`LocalizationService.cs`）**：中英文文案准确区分离线/DNS 不可读/用户改写；`19-emergency-rescue.ps1 -Mode Uninstall` 透传 `PENDING_ACTION:` 并输出 `RECOVERED_WITH_PENDING`（保持退出码兼容）。

@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.10.6 - rollback & baseline restore (100% thorough uninstaller)
+# AI-Net-Guard v5.10.7 - rollback & baseline restore (100% thorough uninstaller)
 [CmdletBinding()]
 param(
     [string]$Root = 'C:\AI-Net-Guard',
@@ -24,7 +24,7 @@ function Log ($msg) {
 }
 
 $DohServer = '223.5.5.5'
-Log ('AI-Net-Guard v5.10.6 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
+Log ('AI-Net-Guard v5.10.7 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
 Log ('user: ' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
 
 # ------------------------------------------------------------------ admin check
@@ -327,11 +327,14 @@ elseif ($dnsBackup -and $dnsBackup.Dns) {
     $adapterPlan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsBackup.Dns) -CurrentAdapters $liveAdaptersAll -HotplugEntries $hpEntries -BackupDir $BackupDir -CurrentDnsMap $curDnsMapBaseline
     $restoredOk = 0
     $restoredItems = New-Object System.Collections.Generic.List[object]
+    $dnsUnreadablePending = New-Object System.Collections.Generic.List[object]
     foreach ($item in $adapterPlan.ToRestore) {
         try {
+            $itemDnsUnreadable = $false
             if (($item.Source -in @('Baseline', 'BaselineLegacy')) -and $item.SkipDnsUserModified) {
                 $dnsClass = if ($item.PSObject.Properties['UserModifiedClassification'] -and $item.UserModifiedClassification) { [string]$item.UserModifiedClassification } else { 'OwnedUserModified' }
-                $dnsLabel = if ($dnsClass -eq 'DnsUnreadable') { 'current DNS unreadable; preserved to avoid silent overwrite' } else { 'modified by user after install' }
+                $itemDnsUnreadable = ($dnsClass -eq 'DnsUnreadable')
+                $dnsLabel = if ($itemDnsUnreadable) { 'current DNS unreadable; preserved to avoid silent overwrite' } else { 'modified by user after install' }
                 $presMsg = 'DNS preserved (' + $dnsClass + '): ' + $item.CurrentAlias + ' (' + $item.UserModifiedReason + ')'
                 Log $presMsg
                 $pendingEntry = 'adapter "' + $item.CurrentAlias + '" DNS preserved (' + $dnsLabel + '): ' + $item.UserModifiedReason
@@ -357,8 +360,23 @@ elseif ($dnsBackup -and $dnsBackup.Dns) {
                 }
                 Log ('IPv6 binding restored (' + $item.MatchKind + '): ' + $item.CurrentAlias + ' -> ' + $item.Ipv6Binding)
             }
-            $restoredOk++
-            $restoredItems.Add($item)
+            if ($itemDnsUnreadable) {
+                $dnsUnreadablePending.Add([pscustomobject]@{
+                    OriginalName  = if ($item.PSObject.Properties['OriginalName'] -and $item.OriginalName) { [string]$item.OriginalName } else { [string]$item.CurrentAlias }
+                    InterfaceGuid = if ($item.PSObject.Properties['InterfaceGuid']) { [string]$item.InterfaceGuid } else { '' }
+                    Description   = if ($item.PSObject.Properties['Description']) { [string]$item.Description } else { '' }
+                    WasStatic     = [bool]$item.WasStatic
+                    Ipv4Servers   = [string[]]@($item.Ipv4Servers)
+                    HasIpv6State  = $false
+                    Ipv6Binding   = $null
+                    Source        = [string]$item.Source
+                    Reason        = 'current DNS unreadable during uninstall; retained for DNS retry'
+                })
+            }
+            else {
+                $restoredOk++
+                $restoredItems.Add($item)
+            }
         }
         catch {
             $rollbackErrors.Add('adapter restore failed on ' + $item.CurrentAlias + ': ' + $_.Exception.Message)
@@ -366,10 +384,15 @@ elseif ($dnsBackup -and $dnsBackup.Dns) {
         }
     }
 
-    $mergePend = Merge-GuardPendingAdapterRestore -BackupDir $BackupDir -NewPendingItems $adapterPlan.DisconnectedPending -RestoredItems $restoredItems.ToArray() -DnsBackupPath $baseline.Dns
+    $allNewPending = @($adapterPlan.DisconnectedPending) + @($dnsUnreadablePending.ToArray())
+    $mergePend = Merge-GuardPendingAdapterRestore -BackupDir $BackupDir -NewPendingItems $allNewPending -RestoredItems $restoredItems.ToArray() -DnsBackupPath $baseline.Dns
+    if ($mergePend.PSObject.Properties['ReadFailed'] -and $mergePend.ReadFailed) {
+        $rollbackErrors.Add($mergePend.ErrorMessage)
+        Log ('ERROR: ' + $mergePend.ErrorMessage)
+    }
     $adapterSummary = [pscustomobject]@{
         Restored            = $restoredOk
-        DisconnectedPending = $mergePend.TotalPendingCount
+        DisconnectedPending = if ($mergePend.TotalPendingCount -gt 0) { $mergePend.TotalPendingCount } else { 0 }
         NeedsConfirmation   = $adapterPlan.ConfirmationCount
     }
     Log ('adapter restore summary: restored=' + $adapterSummary.Restored + ', disconnected_pending=' + $adapterSummary.DisconnectedPending + ', needs_confirmation=' + $adapterSummary.NeedsConfirmation)
@@ -379,7 +402,7 @@ elseif ($dnsBackup -and $dnsBackup.Dns) {
             $dn = if ($_.PSObject.Properties['OriginalName'] -and $_.OriginalName) { [string]$_.OriginalName } elseif ($_.PSObject.Properties['Name'] -and $_.Name) { [string]$_.Name } else { '' }
             $dn + $(if ($_.InterfaceGuid) { ' [' + $_.InterfaceGuid + ']' } else { '' })
         }) -join ', ')
-        $pMsg = 'Disconnected adapter(s) pending restore when reconnected: ' + $discNames + ' (saved in ' + (Split-Path -Leaf $mergePend.Path) + '; original DNS backup preserved)'
+        $pMsg = 'Adapter(s) pending restore when ready (disconnected or DNS unreadable): ' + $discNames + ' (saved in ' + (Split-Path -Leaf $mergePend.Path) + '; original DNS backup preserved)'
         $pendingActions.Add($pMsg)
         Log ('PENDING_ACTION: ' + $pMsg)
     }
@@ -817,7 +840,7 @@ else {
 try {
     $rbSummaryPath = Join-Path $LogDir ('rollback-result-' + $stamp + '.json')
     $rbSummaryObj = [pscustomobject]@{
-        Version        = '5.10.6'
+        Version        = '5.10.7'
         CompletedAt    = (Get-Date).ToString('o')
         ExitCode       = $rbExit
         BaselineStatus = $baselineState.Status
