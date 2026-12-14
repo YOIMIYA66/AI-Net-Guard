@@ -334,7 +334,15 @@ elseif ($dnsBackup -and $dnsBackup.Dns) {
             if (($item.Source -in @('Baseline', 'BaselineLegacy')) -and $item.SkipDnsUserModified) {
                 $dnsClass = if ($item.PSObject.Properties['UserModifiedClassification'] -and $item.UserModifiedClassification) { [string]$item.UserModifiedClassification } else { 'OwnedUserModified' }
                 $itemDnsUnreadable = ($dnsClass -eq 'DnsUnreadable')
-                $dnsLabel = if ($itemDnsUnreadable) { 'current DNS unreadable; preserved to avoid silent overwrite' } else { 'modified by user after install' }
+                $dnsLabel = if ($dnsClass -eq 'DnsUnreadable') {
+                    'current DNS unreadable; preserved to avoid silent overwrite'
+                }
+                elseif ($dnsClass -eq 'DnsBackupIncomplete') {
+                    'original DNS backup incomplete at install; preserved to avoid overwriting with DHCP'
+                }
+                else {
+                    'modified by user after install'
+                }
                 $presMsg = 'DNS preserved (' + $dnsClass + '): ' + $item.CurrentAlias + ' (' + $item.UserModifiedReason + ')'
                 Log $presMsg
                 $pendingEntry = 'adapter "' + $item.CurrentAlias + '" DNS preserved (' + $dnsLabel + '): ' + $item.UserModifiedReason

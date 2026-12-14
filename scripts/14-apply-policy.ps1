@@ -1655,7 +1655,10 @@ if ($applyExitCode -eq 0) {
             else {
                 try {
                     $syncPend = Sync-GuardPendingAdapterRestoreOnDeploy -BackupDir $BackupDir -ManagedAdapters @(Get-PhysicalAdaptersAll)
-                    if ($syncPend.RetainedCount -gt 0) {
+                    if ($syncPend.PSObject.Properties['ReadFailed'] -and $syncPend.ReadFailed) {
+                        Write-Warn ('PARTIAL_NOTICE: pending_restore_read_failed - ' + $syncPend.ErrorMessage)
+                    }
+                    elseif ($syncPend.RetainedCount -gt 0) {
                         Write-Note ('retained ' + $syncPend.RetainedCount + ' offline pending adapter restore record(s) in pending-adapter-restore.json')
                     }
                 }

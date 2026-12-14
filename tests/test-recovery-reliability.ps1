@@ -718,9 +718,11 @@ try {
     $src09R18d = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\09-rollback.ps1'), [System.Text.Encoding]::UTF8)
     $r18dOk = ($src09R18d -match 'UserModifiedClassification') -and
               ($src09R18d -match 'DnsUnreadable') -and
+              ($src09R18d -match 'DnsBackupIncomplete') -and
+              ($src09R18d -match 'original DNS backup incomplete at install; preserved to avoid overwriting with DHCP') -and
               ($src09R18d -match 'Log \(''PENDING_ACTION: '' \+ \$pendingEntry\)')
     Assert-True $r18dOk `
-        'R18d: 09-rollback.ps1 emits PENDING_ACTION: prefix and distinguishes DnsUnreadable vs OwnedUserModified' `
+        'R18d: 09-rollback.ps1 emits PENDING_ACTION: prefix and distinguishes DnsUnreadable/DnsBackupIncomplete/OwnedUserModified' `
         ('sourceOk=' + $r18dOk)
 
     # R18e (F04/F05/F06): DnsUnreadable retained across rollback & quick rescue, wording updated, rescue summary accurate & surfaces PENDING_ACTION
@@ -781,6 +783,22 @@ try {
     Assert-True $r18fOk `
         'R18f: DnsBackupComplete=false is blocked across 01/14/07 write paths, preserved on offline replay (0 DNS writes, 1 IPv6 restore), and keeps legacy baselines compatible' `
         ('guard=' + $guardBlocksIncGuid + '/' + $guardBlocksIncId + '/' + $guardAllowsOk + '/' + $guardAllowsLegacy + ' replayDns=' + $script:r18fDnsCalls + ' replayV6=' + $script:r18fV6Calls + ' wire=' + $r18fWiringOk)
+
+    # R18g: pending restore read failure warning in 14-apply-policy.ps1 and GUI partial-warning surfacing on exit=0
+    $srcGuiR18g = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\MainWindow.xaml.cs'), [System.Text.Encoding]::UTF8)
+    $r18gApplyOk = ($src14R18f -match 'Write-Warn \(''PARTIAL_NOTICE: pending_restore_read_failed - '' \+ \$syncPend\.ErrorMessage\)') -and
+                   ($src14R18f -match '\$syncPend\.PSObject\.Properties\[''ReadFailed''\] -and \$syncPend\.ReadFailed') -and
+                   ($src14R18f -match 'elseif \(\$syncPend\.RetainedCount -gt 0\)')
+    $r18gGuiOk = ($srcGuiR18g -match 'SKIPPED DNS write on') -and
+                 ($srcGuiR18g -match 'SKIPPED Strict DoH DNS write on') -and
+                 ($srcGuiR18g -match 'PARTIAL_NOTICE: dns_backup_incomplete') -and
+                 ($srcGuiR18g -match 'PARTIAL_NOTICE: pending_restore_read_failed') -and
+                 ($srcGuiR18g -match 'incompleteBackupDnsSkip[\s\S]{0,300}StatusTone\.Warning') -and
+                 ($srcGuiR18g -match 'pendingRestoreReadFailed[\s\S]{0,300}StatusTone\.Warning')
+    $r18gOk = $r18gApplyOk -and $r18gGuiOk
+    Assert-True $r18gOk `
+        'R18g: 14-apply-policy.ps1 warns on pending restore read failure and GUI surfaces StatusTone.Warning on exit=0 partial apply' `
+        ('applyOk=' + $r18gApplyOk + ' guiOk=' + $r18gGuiOk)
 
     # ==================================================================
     # R19: USB adapter reconnect replay rewrites remaining pending items
