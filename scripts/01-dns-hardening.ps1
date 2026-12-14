@@ -134,26 +134,48 @@ Write-Step 'backing up current DNS / IPv6 / prefix-policy / NTP / name-resolutio
 $dnsBackup = @()
 foreach ($a in (Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue)) {
     $servers = @()
-    $wasStatic = $false
+    $dnsReadOk = $false
+    $regReadOk = $false
+    $regNameServer = ''
     try {
         $d = Get-DnsClientServerAddress -InterfaceAlias $a.Name -AddressFamily IPv4 -ErrorAction Stop
         $servers = @($d.ServerAddresses)
-    } catch { }
+        $dnsReadOk = $true
+    }
+    catch {
+        $dnsReadOk = $false
+    }
     try {
         $guid = $a.InterfaceGuid
         if ($guid) {
-            $reg = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction SilentlyContinue
-            if ($reg -and $reg.NameServer) { $wasStatic = $true }
+            $ifRegPath = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid"
+            if (Test-Path -LiteralPath $ifRegPath) {
+                $reg = Get-ItemProperty -LiteralPath $ifRegPath -ErrorAction Stop
+                $regReadOk = $true
+                if ($reg -and $reg.PSObject.Properties['NameServer'] -and $null -ne $reg.NameServer) {
+                    $regNameServer = [string]$reg.NameServer
+                }
+            }
         }
-    } catch { }
-    $dnsBackup += [pscustomobject]@{
-        Name          = $a.Name
-        InterfaceGuid = $a.InterfaceGuid
-        Description   = $a.InterfaceDescription
-        Ipv4Servers   = $servers
-        WasStatic     = $wasStatic
-        Ipv6Binding   = ((Get-NetAdapterBinding -Name $a.Name -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue).Enabled)
     }
+    catch {
+        $regReadOk = $false
+    }
+    $ipv6Enabled = $null
+    try {
+        $b = Get-NetAdapterBinding -Name $a.Name -ComponentID 'ms_tcpip6' -ErrorAction SilentlyContinue
+        if ($b) { $ipv6Enabled = $b.Enabled }
+    }
+    catch { }
+    $dnsBackup += Resolve-GuardAdapterDnsBackupEntry `
+        -Name ([string]$a.Name) `
+        -InterfaceGuid ([string]$a.InterfaceGuid) `
+        -Description ([string]$a.InterfaceDescription) `
+        -DnsReadOk $dnsReadOk `
+        -Servers $servers `
+        -RegReadOk $regReadOk `
+        -RegNameServer $regNameServer `
+        -Ipv6Binding $ipv6Enabled
 }
 
 $nrptBackup = @(Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Select-Object Name, Namespace, NameServers, Comment)
@@ -280,11 +302,24 @@ $physical = @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue |
     })
 
 # Ownership is recorded from the pre-change backup BEFORE any adapter write; it is never inferred from the DNS address.
+# Adapters whose original DNS could not be reliably read are skipped for DNS write so uninstall never overwrites static DNS with DHCP.
 $ownershipEntries = @()
+$dnsWritableAdapters = @()
 foreach ($a in $physical) {
+    $orig = $null
+    if ($a.InterfaceGuid) {
+        $orig = @($dnsBackup | Where-Object { $_.InterfaceGuid -and (ConvertTo-GuardNormalizedGuid -Guid ([string]$_.InterfaceGuid)) -eq (ConvertTo-GuardNormalizedGuid -Guid ([string]$a.InterfaceGuid)) }) | Select-Object -First 1
+    }
+    if (-not $orig) {
+        $orig = @($dnsBackup | Where-Object { $_.Name -ceq $a.Name }) | Select-Object -First 1
+    }
+    if (-not $orig -or ($orig.PSObject.Properties['DnsBackupComplete'] -and -not $orig.DnsBackupComplete)) {
+        $skipReason = if ($orig -and $orig.PSObject.Properties['DnsBackupError'] -and $orig.DnsBackupError) { [string]$orig.DnsBackupError } else { 'original DNS backup entry missing' }
+        Write-Host ('    SKIPPED DNS write on "' + $a.Name + '": ' + $skipReason) -ForegroundColor Yellow
+        continue
+    }
+    $dnsWritableAdapters += $a
     if (-not $a.InterfaceGuid) { continue }
-    $orig = @($dnsBackup | Where-Object { $_.InterfaceGuid -and (ConvertTo-GuardNormalizedGuid -Guid ([string]$_.InterfaceGuid)) -eq (ConvertTo-GuardNormalizedGuid -Guid ([string]$a.InterfaceGuid)) }) | Select-Object -First 1
-    if (-not $orig) { continue }
     $entry = @{
         InterfaceGuid       = [string]$a.InterfaceGuid
         OriginalName        = [string]$orig.Name
@@ -307,7 +342,7 @@ catch {
     Write-Host ('    adapter ownership ledger warning: ' + $_.Exception.Message) -ForegroundColor Yellow
 }
 
-foreach ($a in $physical) {
+foreach ($a in $dnsWritableAdapters) {
     try {
         Set-DnsClientServerAddress -InterfaceAlias $a.Name -ServerAddresses $DnsServer -ErrorAction Stop
         Write-Host ('    ' + $a.Name + ' -> ' + $DnsServer)

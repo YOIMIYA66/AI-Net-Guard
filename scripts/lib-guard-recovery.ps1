@@ -781,13 +781,34 @@ function Resolve-GuardAdapterRestorePlan {
     $claimedAliases = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
     $classifyBaselineDns = {
-        param($Target, [string]$OrigName)
+        param($Target, [string]$OrigName, $BackupEntry = $null)
         $result = [pscustomobject]@{
             SkipDnsUserModified = $false
             CurrentDns          = [string[]]@()
             LastWrittenDns      = [string[]]@()
             Classification      = ''
             UserModifiedReason  = ''
+        }
+        if ($null -ne $BackupEntry) {
+            $bExplicitIncomplete = ($BackupEntry.PSObject.Properties['DnsBackupComplete'] -and ($BackupEntry.DnsBackupComplete -eq $false))
+            $bWasStatic = [bool]($BackupEntry.PSObject.Properties['WasStatic'] -and $BackupEntry.WasStatic)
+            $bServers = if ($BackupEntry.PSObject.Properties['Ipv4Servers'] -and $null -ne $BackupEntry.Ipv4Servers) { @($BackupEntry.Ipv4Servers | Where-Object { $_ }) } else { @() }
+            if ($bExplicitIncomplete -or ($bWasStatic -and $bServers.Count -eq 0)) {
+                $bErr = if ($BackupEntry.PSObject.Properties['DnsBackupError'] -and $BackupEntry.DnsBackupError) { [string]$BackupEntry.DnsBackupError } else { 'original static DNS server list missing' }
+                $result.SkipDnsUserModified = $true
+                $result.Classification = 'DnsBackupIncomplete'
+                $result.UserModifiedReason = 'original DNS backup incomplete (' + $bErr + '); preserved current DNS to avoid overwriting with DHCP'
+                $userModifiedDns.Add([pscustomobject]@{
+                    CurrentAlias   = [string]$Target.Name
+                    InterfaceGuid  = ConvertTo-GuardNormalizedGuid -Guid ([string]$Target.InterfaceGuid)
+                    OriginalName   = $OrigName
+                    CurrentDns     = [string[]]@()
+                    LastWrittenDns = [string[]]@()
+                    Classification = 'DnsBackupIncomplete'
+                    Reason         = $result.UserModifiedReason
+                })
+                return $result
+            }
         }
         $guidKey = ConvertTo-GuardNormalizedGuid -Guid ([string]$Target.InterfaceGuid)
         if (-not $guidKey -or -not $ownershipLedger.ContainsKey($guidKey)) { return $result }
@@ -870,7 +891,7 @@ function Resolve-GuardAdapterRestorePlan {
                 $target = $liveByGuid[$origGuid]
                 [void]$claimedGuids.Add($origGuid)
                 [void]$claimedAliases.Add($target.Name)
-                $dnsClass = & $classifyBaselineDns $target $origName
+                $dnsClass = & $classifyBaselineDns $target $origName $entry
                 $toRestore.Add([pscustomobject]@{
                     CurrentAlias  = $target.Name
                     OriginalName  = $origName
@@ -923,7 +944,7 @@ function Resolve-GuardAdapterRestorePlan {
             $target = $exactBoth[0]
             if ($target.InterfaceGuid) { [void]$claimedGuids.Add($target.InterfaceGuid) }
             [void]$claimedAliases.Add($target.Name)
-            $dnsClass = & $classifyBaselineDns $target $origName
+            $dnsClass = & $classifyBaselineDns $target $origName $entry
             $toRestore.Add([pscustomobject]@{
                 CurrentAlias  = $target.Name
                 OriginalName  = $origName
@@ -1102,6 +1123,135 @@ function Write-GuardPendingAdapterRestore {
     return $path
 }
 
+function Resolve-GuardAdapterDnsBackupEntry {
+    param(
+        [string]$Name = '',
+        [string]$InterfaceGuid = '',
+        [string]$Description = '',
+        [bool]$DnsReadOk = $false,
+        [AllowNull()][object[]]$Servers = @(),
+        [bool]$RegReadOk = $false,
+        [AllowNull()][string]$RegNameServer = '',
+        [AllowNull()]$Ipv6Binding = $null
+    )
+
+    $cleanServers = [string[]]@($Servers | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Trim() })
+    $hasRegNameServer = (-not [string]::IsNullOrWhiteSpace($RegNameServer))
+    $wasStatic = [bool]($RegReadOk -and $hasRegNameServer)
+    $dnsBackupComplete = $true
+    $dnsBackupError = ''
+
+    if (-not $DnsReadOk) {
+        $dnsBackupComplete = $false
+        $dnsBackupError = if ($wasStatic) {
+            'adapter uses static DNS (registry NameServer set) but Get-DnsClientServerAddress failed'
+        }
+        else {
+            'Get-DnsClientServerAddress failed; refusing to assume DHCP'
+        }
+    }
+    elseif (-not $RegReadOk) {
+        $dnsBackupComplete = $false
+        $dnsBackupError = 'interface registry NameServer could not be read; refusing to assume DHCP'
+    }
+    elseif ($wasStatic -and $cleanServers.Count -eq 0) {
+        $dnsBackupComplete = $false
+        $dnsBackupError = 'adapter is marked static DNS (registry NameServer set) but original IPv4 server list is empty'
+    }
+
+    return [pscustomobject]@{
+        Name              = $Name
+        InterfaceGuid     = $InterfaceGuid
+        Description       = $Description
+        Ipv4Servers       = $cleanServers
+        WasStatic         = $wasStatic
+        Ipv6Binding       = $Ipv6Binding
+        DnsReadOk         = $DnsReadOk
+        RegReadOk         = $RegReadOk
+        DnsBackupComplete = $dnsBackupComplete
+        DnsBackupError    = $dnsBackupError
+    }
+}
+
+function Read-GuardPendingAdapterRestore {
+    param([Parameter(Mandatory = $true)][string]$BackupDir)
+
+    $path = Join-Path $BackupDir 'pending-adapter-restore.json'
+    if (-not (Test-Path -LiteralPath $path)) {
+        return [pscustomobject]@{
+            Exists        = $false
+            ReadFailed    = $false
+            Path          = $path
+            Items         = [object[]]@()
+            DnsBackupPath = ''
+            ErrorMessage  = ''
+        }
+    }
+
+    try {
+        $raw = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+        if ([string]::IsNullOrWhiteSpace($raw)) {
+            throw 'pending-adapter-restore.json is empty'
+        }
+        $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $obj -or -not ($obj -is [psobject]) -or -not ($obj.PSObject.Properties.Name -contains 'Adapters')) {
+            throw 'pending-adapter-restore.json missing required Adapters field'
+        }
+        if ($null -eq $obj.Adapters -or ($obj.Adapters -is [string]) -or ($obj.Adapters -is [ValueType])) {
+            throw 'pending-adapter-restore.json has invalid Adapters field'
+        }
+        $items = @($obj.Adapters)
+        foreach ($chkItem in $items) {
+            $hasId = ($null -ne $chkItem) -and ($chkItem -is [psobject]) -and (
+                ($chkItem.PSObject.Properties['InterfaceGuid'] -and -not [string]::IsNullOrWhiteSpace([string]$chkItem.InterfaceGuid)) -or
+                ($chkItem.PSObject.Properties['OriginalName'] -and -not [string]::IsNullOrWhiteSpace([string]$chkItem.OriginalName)) -or
+                ($chkItem.PSObject.Properties['Name'] -and -not [string]::IsNullOrWhiteSpace([string]$chkItem.Name))
+            )
+            if (-not $hasId) {
+                throw 'pending-adapter-restore.json contains malformed adapter entry'
+            }
+            $chkSource = if ($chkItem.PSObject.Properties['Source'] -and $chkItem.Source) { [string]$chkItem.Source } else { '' }
+            $chkHotplug = ($chkSource -in @('Hotplug', 'HotplugLegacy'))
+            if (-not $chkHotplug) {
+                if (-not ($chkItem.PSObject.Properties.Name -contains 'WasStatic') -or -not ($chkItem.WasStatic -is [bool])) {
+                    throw 'pending-adapter-restore.json adapter entry missing valid WasStatic field'
+                }
+                if (-not ($chkItem.PSObject.Properties.Name -contains 'Ipv4Servers') -or $null -eq $chkItem.Ipv4Servers -or ($chkItem.Ipv4Servers -is [string]) -or ($chkItem.Ipv4Servers -is [ValueType])) {
+                    throw 'pending-adapter-restore.json adapter entry missing valid Ipv4Servers field'
+                }
+                if ($chkItem.WasStatic -and @($chkItem.Ipv4Servers | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -eq 0) {
+                    throw 'pending-adapter-restore.json static adapter entry has empty Ipv4Servers'
+                }
+            }
+        }
+        if ($obj.PSObject.Properties['PendingCount'] -and $null -ne $obj.PendingCount) {
+            $declaredCount = [int]$obj.PendingCount
+            if ($declaredCount -ne $items.Count) {
+                throw ('pending-adapter-restore.json PendingCount mismatch (declared=' + $declaredCount + ', actual=' + $items.Count + ')')
+            }
+        }
+        $dnsBackupPath = if ($obj.PSObject.Properties['DnsBackupPath']) { [string]$obj.DnsBackupPath } else { '' }
+        return [pscustomobject]@{
+            Exists        = $true
+            ReadFailed    = $false
+            Path          = $path
+            Items         = [object[]]$items
+            DnsBackupPath = $dnsBackupPath
+            ErrorMessage  = ''
+        }
+    }
+    catch {
+        return [pscustomobject]@{
+            Exists        = $true
+            ReadFailed    = $true
+            Path          = $path
+            Items         = [object[]]@()
+            DnsBackupPath = ''
+            ErrorMessage  = ('failed to read/parse existing pending-adapter-restore.json (file preserved): ' + $_.Exception.Message)
+        }
+    }
+}
+
 function Sync-GuardPendingAdapterRestoreOnDeploy {
     param(
         [Parameter(Mandatory = $true)][string]$BackupDir,
@@ -1113,21 +1263,23 @@ function Sync-GuardPendingAdapterRestoreOnDeploy {
         RetainedCount = 0
         Removed       = [string[]]@()
         Retained      = [object[]]@()
+        ReadFailed    = $false
+        ErrorMessage  = ''
     }
-    $path = Join-Path $BackupDir 'pending-adapter-restore.json'
-    if (-not (Test-Path -LiteralPath $path)) { return $emptyResult }
-
-    $items = @()
-    $dnsBackupPath = ''
-    try {
-        $raw = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
-        $obj = $raw | ConvertFrom-Json -ErrorAction Stop
-        if ($obj -and $obj.PSObject.Properties['Adapters'] -and $obj.Adapters) { $items = @($obj.Adapters) }
-        if ($obj -and $obj.PSObject.Properties['DnsBackupPath']) { $dnsBackupPath = [string]$obj.DnsBackupPath }
+    $read = Read-GuardPendingAdapterRestore -BackupDir $BackupDir
+    if (-not $read.Exists) { return $emptyResult }
+    if ($read.ReadFailed) {
+        return [pscustomobject]@{
+            RemovedCount  = 0
+            RetainedCount = -1
+            Removed       = [string[]]@()
+            Retained      = [object[]]@()
+            ReadFailed    = $true
+            ErrorMessage  = $read.ErrorMessage
+        }
     }
-    catch {
-        return $emptyResult
-    }
+    $items = @($read.Items)
+    $dnsBackupPath = $read.DnsBackupPath
     if ($items.Count -eq 0) { return $emptyResult }
 
     $managedGuids = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
@@ -1176,6 +1328,8 @@ function Sync-GuardPendingAdapterRestoreOnDeploy {
         RetainedCount = $retained.Count
         Removed       = [string[]]$removed.ToArray()
         Retained      = [object[]]$retained.ToArray()
+        ReadFailed    = $false
+        ErrorMessage  = ''
     }
 }
 
@@ -1187,52 +1341,19 @@ function Merge-GuardPendingAdapterRestore {
         [string]$DnsBackupPath = ''
     )
 
-    $existingItems = @()
-    $existingDnsBackupPath = ''
-    $existingPath = Join-Path $BackupDir 'pending-adapter-restore.json'
-    if (Test-Path -LiteralPath $existingPath) {
-        try {
-            $raw = [System.IO.File]::ReadAllText($existingPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
-            if ([string]::IsNullOrWhiteSpace($raw)) {
-                throw 'pending-adapter-restore.json is empty'
-            }
-            $obj = $raw | ConvertFrom-Json -ErrorAction Stop
-            if ($null -eq $obj -or -not ($obj -is [psobject]) -or -not ($obj.PSObject.Properties.Name -contains 'Adapters')) {
-                throw 'pending-adapter-restore.json missing required Adapters field'
-            }
-            if ($null -eq $obj.Adapters -or ($obj.Adapters -is [string]) -or ($obj.Adapters -is [ValueType])) {
-                throw 'pending-adapter-restore.json has invalid Adapters field'
-            }
-            $existingItems = @($obj.Adapters)
-            foreach ($chkItem in $existingItems) {
-                $hasId = ($null -ne $chkItem) -and ($chkItem -is [psobject]) -and (
-                    ($chkItem.PSObject.Properties['InterfaceGuid'] -and -not [string]::IsNullOrWhiteSpace([string]$chkItem.InterfaceGuid)) -or
-                    ($chkItem.PSObject.Properties['OriginalName'] -and -not [string]::IsNullOrWhiteSpace([string]$chkItem.OriginalName)) -or
-                    ($chkItem.PSObject.Properties['Name'] -and -not [string]::IsNullOrWhiteSpace([string]$chkItem.Name))
-                )
-                if (-not $hasId) {
-                    throw 'pending-adapter-restore.json contains malformed adapter entry'
-                }
-            }
-            if ($obj.PSObject.Properties['PendingCount'] -and $null -ne $obj.PendingCount) {
-                $declaredCount = [int]$obj.PendingCount
-                if ($declaredCount -ne $existingItems.Count) {
-                    throw ('pending-adapter-restore.json PendingCount mismatch (declared=' + $declaredCount + ', actual=' + $existingItems.Count + ')')
-                }
-            }
-            if ($obj.PSObject.Properties['DnsBackupPath']) { $existingDnsBackupPath = [string]$obj.DnsBackupPath }
-        }
-        catch {
-            return [pscustomobject]@{
-                Path              = $existingPath
-                TotalPendingCount = -1
-                CarriedOverCount  = 0
-                Items             = [object[]]@()
-                ReadFailed        = $true
-                ErrorMessage      = ('failed to read/parse existing pending-adapter-restore.json (file preserved): ' + $_.Exception.Message)
-            }
+    $read = Read-GuardPendingAdapterRestore -BackupDir $BackupDir
+    if ($read.ReadFailed) {
+        return [pscustomobject]@{
+            Path              = $read.Path
+            TotalPendingCount = -1
+            CarriedOverCount  = 0
+            Items             = [object[]]@()
+            ReadFailed        = $true
+            ErrorMessage      = $read.ErrorMessage
         }
     }
+    $existingItems = @($read.Items)
+    $existingDnsBackupPath = $read.DnsBackupPath
 
     $restoredGuids = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $restoredNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
@@ -1320,22 +1441,16 @@ function Invoke-GuardPendingAdapterReplay {
     $userModifiedDns = New-Object System.Collections.Generic.List[object]
     $ownershipLedger = Read-GuardAdapterOwnershipLedger -BackupDir $BackupDir
 
-    $items = @()
-    $dnsBackupPath = ''
-    if (Test-Path -LiteralPath $pendingPath) {
-        try {
-            $obj = ([System.IO.File]::ReadAllText($pendingPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json -ErrorAction Stop
-            if ($obj -and $obj.PSObject.Properties['Adapters']) { $items = @($obj.Adapters) }
-            if ($obj -and $obj.PSObject.Properties['DnsBackupPath']) { $dnsBackupPath = [string]$obj.DnsBackupPath }
-        }
-        catch {
-            return [pscustomobject]@{
-                RestoredCount = 0; RemainingCount = 0; FailedCount = 1
-                Restored = [string[]]@(); Remaining = [object[]]@(); Errors = [string[]]@('reading pending-adapter-restore.json failed: ' + $_.Exception.Message)
-                UserModifiedDns = [object[]]@(); UserModifiedDnsCount = 0
-            }
+    $readPending = Read-GuardPendingAdapterRestore -BackupDir $BackupDir
+    if ($readPending.ReadFailed) {
+        return [pscustomobject]@{
+            RestoredCount = 0; RemainingCount = 0; FailedCount = 1
+            Restored = [string[]]@(); Remaining = [object[]]@(); Errors = [string[]]@($readPending.ErrorMessage)
+            UserModifiedDns = [object[]]@(); UserModifiedDnsCount = 0
         }
     }
+    $items = @($readPending.Items)
+    $dnsBackupPath = $readPending.DnsBackupPath
     if ($items.Count -eq 0) {
         return [pscustomobject]@{
             RestoredCount = 0; RemainingCount = 0; FailedCount = 0

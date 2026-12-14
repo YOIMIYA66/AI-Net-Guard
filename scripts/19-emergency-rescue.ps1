@@ -351,10 +351,12 @@ if ($Mode -eq 'Quick') {
                         $mergedPendingCount = $mQuick.TotalPendingCount
                     }
                 }
+                $userModifiedOnlyCount = @($plan.UserModifiedDns | Where-Object { -not $_.PSObject.Properties['Classification'] -or [string]$_.Classification -eq 'OwnedUserModified' }).Count
+                $dnsUnreadableCount = @($plan.UserModifiedDns | Where-Object { $_.PSObject.Properties['Classification'] -and [string]$_.Classification -eq 'DnsUnreadable' }).Count
                 if ($errs.Count -gt 0) { throw ($errs -join '; ') }
                 return [pscustomobject]@{
                     Status = 'OK'
-                    Detail = ('restored=' + $restoredItems.Count + ', pending_retry=' + $mergedPendingCount + ', needs_confirmation=' + $plan.ConfirmationCount + ', user_modified_preserved=' + $plan.UserModifiedDnsCount)
+                    Detail = ('restored=' + $restoredItems.Count + ', pending_retry=' + $mergedPendingCount + ', needs_confirmation=' + $plan.ConfirmationCount + ', user_modified_preserved=' + $userModifiedOnlyCount + ', dns_unreadable_deferred=' + $dnsUnreadableCount)
                 }
             }
             else {

@@ -729,10 +729,29 @@ try {
     $r18eOk = ($src09R18d -match 'dnsUnreadablePending') -and ($src09R18d -match 'ReadFailed') -and
               ($src19R18e -match 'dnsUnreadablePending') -and ($src19R18e -match 'RECOVERED_WITH_PENDING') -and
               ($src19R18e -match '\$restoredItems\.Count') -and ($src19R18e -match 'pending_retry=') -and
+              ($src19R18e -match 'userModifiedOnlyCount') -and ($src19R18e -match 'dns_unreadable_deferred=') -and
               ($src07R18e -match 'still pending restore')
     Assert-True $r18eOk `
-        'R18e: rollback & rescue retain DnsUnreadable for retry, rescue summary uses actual/merged counts, Uninstall surfaces PENDING_ACTION, and wording is aligned' `
+        'R18e: rollback & rescue retain DnsUnreadable for retry, rescue summary separates user_modified vs dns_unreadable, Uninstall surfaces PENDING_ACTION, and wording is aligned' `
         ('ok=' + $r18eOk)
+
+    # R18f: first-deploy DNS backup read failure is never defaulted to DHCP and incomplete backups never overwrite DNS on rollback
+    $bStaticOk = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid '{12121212-1111-1111-1111-111111111111}' -Description 'Intel' -DnsReadOk $true -Servers @('10.1.1.53') -RegReadOk $true -RegNameServer '10.1.1.53' -Ipv6Binding $true
+    $bDhcpOk = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid '{12121212-1111-1111-1111-111111111111}' -Description 'Intel' -DnsReadOk $true -Servers @('192.168.1.1') -RegReadOk $true -RegNameServer '' -Ipv6Binding $true
+    $bDnsFail = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid '{12121212-1111-1111-1111-111111111111}' -Description 'Intel' -DnsReadOk $false -Servers @() -RegReadOk $true -RegNameServer '' -Ipv6Binding $true
+    $bRegFail = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid '{12121212-1111-1111-1111-111111111111}' -Description 'Intel' -DnsReadOk $true -Servers @('10.1.1.53') -RegReadOk $false -RegNameServer '' -Ipv6Binding $true
+    $bStaticEmpty = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid '{12121212-1111-1111-1111-111111111111}' -Description 'Intel' -DnsReadOk $true -Servers @() -RegReadOk $true -RegNameServer '10.1.1.53' -Ipv6Binding $true
+    $planInc = Resolve-GuardAdapterRestorePlan -BackupEntries @($bDnsFail) -CurrentAdapters @([pscustomobject]@{ Name = 'Eth0'; InterfaceGuid = '{12121212-1111-1111-1111-111111111111}'; InterfaceDescription = 'Intel'; Status = 'Up' })
+    $src01R18f = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\01-dns-hardening.ps1'), [System.Text.Encoding]::UTF8)
+    $r18fOk = $bStaticOk.DnsBackupComplete -and $bStaticOk.WasStatic -and
+              $bDhcpOk.DnsBackupComplete -and (-not $bDhcpOk.WasStatic) -and
+              (-not $bDnsFail.DnsBackupComplete) -and (-not $bRegFail.DnsBackupComplete) -and (-not $bStaticEmpty.DnsBackupComplete) -and
+              ($planInc.ToRestore.Count -eq 1) -and $planInc.ToRestore[0].SkipDnsUserModified -and
+              ($planInc.ToRestore[0].UserModifiedClassification -eq 'DnsBackupIncomplete') -and
+              ($src01R18f -match 'Resolve-GuardAdapterDnsBackupEntry') -and ($src01R18f -match 'dnsWritableAdapters')
+    Assert-True $r18fOk `
+        'R18f: first-deploy DNS backup read failure is flagged incomplete, skipped before DNS write, and never reset to DHCP on rollback' `
+        ('staticOk=' + $bStaticOk.DnsBackupComplete + ' dnsFail=' + $bDnsFail.DnsBackupComplete + ' regFail=' + $bRegFail.DnsBackupComplete + ' staticEmpty=' + $bStaticEmpty.DnsBackupComplete + ' planCls=' + $(if ($planInc.ToRestore.Count -gt 0) { $planInc.ToRestore[0].UserModifiedClassification } else { 'none' }))
 
     # ==================================================================
     # R19: USB adapter reconnect replay rewrites remaining pending items
@@ -866,13 +885,15 @@ try {
         'R19f: USB replay retains DnsUnreadable item for retry without re-applying IPv6 and restores+clears once DNS becomes readable' `
         ('f1Rem=' + $repF1.RemainingCount + ' f1Rest=' + $repF1.RestoredCount + ' f2Rest=' + $repF2.RestoredCount + ' dnsCalls=' + $script:r19fDns.Count + ' v6Calls=' + $script:r19fV6.Count)
 
-    # R19g (F02): syntax-corrupted, empty, or structurally invalid pending-adapter-restore.json is preserved on merge failure
+    # R19g (F02): syntax-corrupted, empty, or structurally invalid pending-adapter-restore.json is preserved across Merge, Sync, and Replay
     $r19gCases = @(
-        @{ Name = 'syntax';   Raw = '{corrupt-pending-json' },
-        @{ Name = 'empty';    Raw = '   ' },
-        @{ Name = 'noAdapters'; Raw = '{"PendingCount":2}' },
-        @{ Name = 'countMismatch'; Raw = '{"PendingCount":2,"Adapters":[{"InterfaceGuid":"{11111111-1111-1111-1111-111111111111}"}]}' },
-        @{ Name = 'badEntry'; Raw = '{"PendingCount":1,"Adapters":[{}]}' }
+        @{ Name = 'syntax';             Raw = '{corrupt-pending-json' },
+        @{ Name = 'empty';              Raw = '   ' },
+        @{ Name = 'noAdapters';         Raw = '{"PendingCount":2}' },
+        @{ Name = 'countMismatch';      Raw = '{"PendingCount":2,"Adapters":[{"InterfaceGuid":"{11111111-1111-1111-1111-111111111111}","WasStatic":false,"Ipv4Servers":[]}]}' },
+        @{ Name = 'badEntry';           Raw = '{"PendingCount":1,"Adapters":[{}]}' },
+        @{ Name = 'missingDnsFields';   Raw = '{"PendingCount":1,"Adapters":[{"InterfaceGuid":"{11111111-1111-1111-1111-111111111111}"}]}' },
+        @{ Name = 'staticEmptyServers'; Raw = '{"PendingCount":1,"Adapters":[{"InterfaceGuid":"{11111111-1111-1111-1111-111111111111}","WasStatic":true,"Ipv4Servers":[]}]}' }
     )
     $r19gAllOk = $true
     $r19gFailedCase = ''
@@ -882,15 +903,20 @@ try {
         $cPath = Join-Path $cDir 'pending-adapter-restore.json'
         [System.IO.File]::WriteAllText($cPath, $tc.Raw, (New-Object System.Text.UTF8Encoding($false)))
         $mRes = Merge-GuardPendingAdapterRestore -BackupDir $cDir -NewPendingItems @() -RestoredItems @()
+        $sRes = Sync-GuardPendingAdapterRestoreOnDeploy -BackupDir $cDir -ManagedAdapters @()
+        $pRes = Invoke-GuardPendingAdapterReplay -BackupDir $cDir -CurrentAdapters @([pscustomobject]@{ Name = 'USB-Bad'; InterfaceGuid = '{11111111-1111-1111-1111-111111111111}'; Status = 'Up' })
         $afterRaw = if (Test-Path -LiteralPath $cPath) { [System.IO.File]::ReadAllText($cPath, [System.Text.Encoding]::UTF8) } else { '<DELETED>' }
-        if (-not ($mRes.ReadFailed -and ($mRes.TotalPendingCount -eq -1) -and ($afterRaw -eq $tc.Raw))) {
+        if (-not ($mRes.ReadFailed -and ($mRes.TotalPendingCount -eq -1) -and
+                  $sRes.ReadFailed -and ($sRes.RetainedCount -eq -1) -and
+                  ($pRes.FailedCount -eq 1) -and ($pRes.RestoredCount -eq 0) -and
+                  ($afterRaw -eq $tc.Raw))) {
             $r19gAllOk = $false
-            $r19gFailedCase = $tc.Name + '(readFailed=' + $mRes.ReadFailed + ',kept=' + ($afterRaw -eq $tc.Raw) + ')'
+            $r19gFailedCase = $tc.Name + '(merge=' + $mRes.ReadFailed + ',sync=' + $sRes.ReadFailed + ',replayFail=' + $pRes.FailedCount + ',kept=' + ($afterRaw -eq $tc.Raw) + ')'
             break
         }
     }
     Assert-True $r19gAllOk `
-        'R19g: Merge-GuardPendingAdapterRestore preserves syntax-corrupted, empty, missing-Adapters, count-mismatched, and malformed pending-adapter-restore.json' `
+        'R19g: Merge, Sync, and Replay all preserve syntax-corrupted, empty, structurally invalid, and missing-DNS pending-adapter-restore.json' `
         $r19gFailedCase
 
     # ==================================================================
