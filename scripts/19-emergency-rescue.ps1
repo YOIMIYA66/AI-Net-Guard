@@ -340,17 +340,21 @@ if ($Mode -eq 'Quick') {
                     Write-RescueLog ('PENDING_ACTION: adapter "' + $um.CurrentAlias + '" DNS left untouched (' + $umCls + '): ' + $um.Reason) 'Yellow'
                 }
                 $allQuickPending = @($plan.DisconnectedPending) + @($dnsUnreadablePending.ToArray())
+                $mergedPendingCount = $allQuickPending.Count
                 if ($allQuickPending.Count -gt 0 -or $restoredItems.Count -gt 0) {
                     $mQuick = Merge-GuardPendingAdapterRestore -BackupDir $BackupDir -NewPendingItems $allQuickPending -RestoredItems $restoredItems.ToArray() -DnsBackupPath $bState.DnsPath
                     if ($mQuick.PSObject.Properties['ReadFailed'] -and $mQuick.ReadFailed) {
                         Write-RescueLog ('WARNING: ' + $mQuick.ErrorMessage) 'Yellow'
                         $errs += $mQuick.ErrorMessage
                     }
+                    elseif ($mQuick.TotalPendingCount -ge 0) {
+                        $mergedPendingCount = $mQuick.TotalPendingCount
+                    }
                 }
                 if ($errs.Count -gt 0) { throw ($errs -join '; ') }
                 return [pscustomobject]@{
                     Status = 'OK'
-                    Detail = ('restored=' + $plan.RestoredCount + ', disconnected_pending=' + $plan.DisconnectedCount + ', needs_confirmation=' + $plan.ConfirmationCount + ', user_modified_preserved=' + $plan.UserModifiedDnsCount)
+                    Detail = ('restored=' + $restoredItems.Count + ', pending_retry=' + $mergedPendingCount + ', needs_confirmation=' + $plan.ConfirmationCount + ', user_modified_preserved=' + $plan.UserModifiedDnsCount)
                 }
             }
             else {

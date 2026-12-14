@@ -1193,9 +1193,34 @@ function Merge-GuardPendingAdapterRestore {
     if (Test-Path -LiteralPath $existingPath) {
         try {
             $raw = [System.IO.File]::ReadAllText($existingPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+            if ([string]::IsNullOrWhiteSpace($raw)) {
+                throw 'pending-adapter-restore.json is empty'
+            }
             $obj = $raw | ConvertFrom-Json -ErrorAction Stop
-            if ($obj -and $obj.PSObject.Properties['Adapters'] -and $obj.Adapters) { $existingItems = @($obj.Adapters) }
-            if ($obj -and $obj.PSObject.Properties['DnsBackupPath']) { $existingDnsBackupPath = [string]$obj.DnsBackupPath }
+            if ($null -eq $obj -or -not ($obj -is [psobject]) -or -not ($obj.PSObject.Properties.Name -contains 'Adapters')) {
+                throw 'pending-adapter-restore.json missing required Adapters field'
+            }
+            if ($null -eq $obj.Adapters -or ($obj.Adapters -is [string]) -or ($obj.Adapters -is [ValueType])) {
+                throw 'pending-adapter-restore.json has invalid Adapters field'
+            }
+            $existingItems = @($obj.Adapters)
+            foreach ($chkItem in $existingItems) {
+                $hasId = ($null -ne $chkItem) -and ($chkItem -is [psobject]) -and (
+                    ($chkItem.PSObject.Properties['InterfaceGuid'] -and -not [string]::IsNullOrWhiteSpace([string]$chkItem.InterfaceGuid)) -or
+                    ($chkItem.PSObject.Properties['OriginalName'] -and -not [string]::IsNullOrWhiteSpace([string]$chkItem.OriginalName)) -or
+                    ($chkItem.PSObject.Properties['Name'] -and -not [string]::IsNullOrWhiteSpace([string]$chkItem.Name))
+                )
+                if (-not $hasId) {
+                    throw 'pending-adapter-restore.json contains malformed adapter entry'
+                }
+            }
+            if ($obj.PSObject.Properties['PendingCount'] -and $null -ne $obj.PendingCount) {
+                $declaredCount = [int]$obj.PendingCount
+                if ($declaredCount -ne $existingItems.Count) {
+                    throw ('pending-adapter-restore.json PendingCount mismatch (declared=' + $declaredCount + ', actual=' + $existingItems.Count + ')')
+                }
+            }
+            if ($obj.PSObject.Properties['DnsBackupPath']) { $existingDnsBackupPath = [string]$obj.DnsBackupPath }
         }
         catch {
             return [pscustomobject]@{
@@ -2587,7 +2612,7 @@ function Get-GuardRollbackTimerState {
         catch {
             $errMsg = [string]$_.Exception.Message
             $fqid = if ($_.FullyQualifiedErrorId) { [string]$_.FullyQualifiedErrorId } else { '' }
-            if ($fqid -match 'ObjectNotFound|CmdletizationQuery_NotFound' -or $errMsg -match '(?i)No MSFT_ScheduledTask objects found|cannot find the file|not found') {
+            if ($fqid -match 'ObjectNotFound|CmdletizationQuery_NotFound' -or $errMsg -match '(?i)No MSFT_ScheduledTask objects found') {
                 return [pscustomobject]@{ Armed = $false; Verified = $true; Enabled = $false; ExpiresAt = $null; Detail = 'task not registered' }
             }
             return [pscustomobject]@{ Armed = $false; Verified = $false; Enabled = $false; ExpiresAt = $null; Detail = ('readback failed: ' + $errMsg) }
@@ -2935,7 +2960,8 @@ function Invoke-GuardCommitFlow {
         [scriptblock]$InstallTasksHook = $null,
         [scriptblock]$VerifyTasksHook = $null,
         [scriptblock]$CancelRollbackHook = $null,
-        [scriptblock]$VerifyRollbackRemovedHook = $null
+        [scriptblock]$VerifyRollbackRemovedHook = $null,
+        [scriptblock]$TimerStateHook = $null
     )
 
     $backupDir = Join-Path $Root 'backup'
@@ -3076,8 +3102,12 @@ function Invoke-GuardCommitFlow {
             & $CancelRollbackHook
         }
         else {
-            $rbTask = Get-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -ErrorAction SilentlyContinue
-            if ($rbTask) {
+            $rbPre = if ($null -ne $TimerStateHook) { & $TimerStateHook } else { Get-GuardRollbackTimerState -TaskName 'AI-Guard-Test-Rollback' }
+            if (-not $rbPre -or (-not $rbPre.Verified)) {
+                $preDet = if ($rbPre -and $rbPre.PSObject.Properties['Detail']) { [string]$rbPre.Detail } else { 'timer state query failed' }
+                throw ('cannot verify AI-Guard-Test-Rollback before cancel: ' + $preDet)
+            }
+            if ($rbPre.Armed -or $rbPre.Detail -ne 'task not registered') {
                 Unregister-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -Confirm:$false -ErrorAction Stop
             }
         }
@@ -3086,7 +3116,12 @@ function Invoke-GuardCommitFlow {
             $removedOk = [bool](& $VerifyRollbackRemovedHook)
         }
         else {
-            $removedOk = ($null -eq (Get-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -ErrorAction SilentlyContinue))
+            $rbPost = if ($null -ne $TimerStateHook) { & $TimerStateHook } else { Get-GuardRollbackTimerState -TaskName 'AI-Guard-Test-Rollback' }
+            if (-not $rbPost -or (-not $rbPost.Verified)) {
+                $postDet = if ($rbPost -and $rbPost.PSObject.Properties['Detail']) { [string]$rbPost.Detail } else { 'timer state query failed' }
+                throw ('cannot verify AI-Guard-Test-Rollback removal: ' + $postDet)
+            }
+            $removedOk = (-not $rbPost.Armed) -and ($rbPost.Detail -eq 'task not registered')
         }
         if (-not $removedOk) {
             throw 'AI-Guard-Test-Rollback still registered after cancellation'

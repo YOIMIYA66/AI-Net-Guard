@@ -378,15 +378,24 @@ try {
         'R09e: retry re-verifies before cancelling an armed rollback timer, keeps it armed on failure, and commits then cancels on success' `
         ('failCancel=' + $r09eFail.ShouldCancelRollback + ' passCancel=' + $r09ePass.ShouldCancelRollback + ' noneArmed=' + $r09eNone.TimerWasArmed + ' source=' + $r09eSourceOk)
 
-    # R09f (F01): rollback timer query failure (Verified=false) is distinguished from absent and blocks silent success
+    # R09f (F01): rollback timer query failure (Verified=false) is distinguished from absent in both GUI & CLI commit
     $r09fUnv = Resolve-GuardRetryRollbackVerification -AlreadyPendingCancel $false -ForceCommit $false `
         -TimerStateHook { [pscustomobject]@{ Armed = $false; Verified = $false; Detail = 'readback failed: RPC unavailable' } } `
         -VerifyHook { throw 'VerifyHook must not run when timer state is unverified' }
-    $r09fSourceOk = ($r09eSrc14 -match 'TimerVerified') -and ($r09eSrc14 -match 'cannot verify AI-Guard-Test-Rollback removal')
+    $r09fRoot = Join-Path $tmpRoot 'r09f'
+    New-Item -ItemType Directory -Path (Join-Path $r09fRoot 'backup') -Force | Out-Null
+    Write-GuardUtf8NoBomAtomic -Path (Join-Path $r09fRoot 'backup\guard-policy.json') -Content '{"ZeroResidentMonitor":false}'
+    $r09fCli = Invoke-GuardCommitFlow -Root $r09fRoot -CancelRollbackHook { } `
+        -TimerStateHook { [pscustomobject]@{ Armed = $false; Verified = $false; Detail = 'readback failed: RPC unavailable' } }
+    $r09fCommittedExists = Test-Path -LiteralPath (Join-Path $r09fRoot 'logs\committed.txt')
+    $libRecSrcR09f = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\lib-guard-recovery.ps1'), [System.Text.Encoding]::UTF8)
+    $r09fSourceOk = ($r09eSrc14 -match 'TimerVerified') -and ($r09eSrc14 -match 'cannot verify AI-Guard-Test-Rollback removal') -and
+                    ($libRecSrcR09f -notmatch 'cannot find the file\|not found')
     Assert-True ((-not $r09fUnv.TimerVerified) -and (-not $r09fUnv.TimerWasArmed) -and (-not $r09fUnv.VerificationRan) -and
-                 (-not $r09fUnv.ShouldCancelRollback) -and ($r09fUnv.FailureMessage -match 'RPC unavailable') -and $r09fSourceOk) `
-        'R09f: unverified rollback timer readback is surfaced distinctly from absent and guarded in 14-apply-policy.ps1' `
-        ('verified=' + $r09fUnv.TimerVerified + ' sourceOk=' + $r09fSourceOk)
+                 (-not $r09fUnv.ShouldCancelRollback) -and ($r09fUnv.FailureMessage -match 'RPC unavailable') -and
+                 (-not $r09fCli.Success) -and ($r09fCli.ExitCode -eq 4) -and (-not $r09fCli.CommittedWritten) -and (-not $r09fCommittedExists) -and $r09fSourceOk) `
+        'R09f: unverified rollback timer readback blocks silent success in both GUI retry and CLI Invoke-GuardCommitFlow' `
+        ('verified=' + $r09fUnv.TimerVerified + ' cliOk=' + $r09fCli.Success + ' cliExit=' + $r09fCli.ExitCode + ' committed=' + $r09fCommittedExists + ' sourceOk=' + $r09fSourceOk)
 
     # ==================================================================
     # R10: User disabled ZeroResidentMonitor -> commit skips tasks cleanly, no error
@@ -714,14 +723,15 @@ try {
         'R18d: 09-rollback.ps1 emits PENDING_ACTION: prefix and distinguishes DnsUnreadable vs OwnedUserModified' `
         ('sourceOk=' + $r18dOk)
 
-    # R18e (F04/F05/F06): DnsUnreadable retained across rollback & quick rescue, wording updated, rescue Uninstall surfaces PENDING_ACTION
+    # R18e (F04/F05/F06): DnsUnreadable retained across rollback & quick rescue, wording updated, rescue summary accurate & surfaces PENDING_ACTION
     $src19R18e = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\19-emergency-rescue.ps1'), [System.Text.Encoding]::UTF8)
     $src07R18e = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\07-mode.ps1'), [System.Text.Encoding]::UTF8)
     $r18eOk = ($src09R18d -match 'dnsUnreadablePending') -and ($src09R18d -match 'ReadFailed') -and
               ($src19R18e -match 'dnsUnreadablePending') -and ($src19R18e -match 'RECOVERED_WITH_PENDING') -and
+              ($src19R18e -match '\$restoredItems\.Count') -and ($src19R18e -match 'pending_retry=') -and
               ($src07R18e -match 'still pending restore')
     Assert-True $r18eOk `
-        'R18e: rollback & rescue retain DnsUnreadable for retry, rescue Uninstall surfaces PENDING_ACTION, and wording is aligned' `
+        'R18e: rollback & rescue retain DnsUnreadable for retry, rescue summary uses actual/merged counts, Uninstall surfaces PENDING_ACTION, and wording is aligned' `
         ('ok=' + $r18eOk)
 
     # ==================================================================
@@ -856,17 +866,32 @@ try {
         'R19f: USB replay retains DnsUnreadable item for retry without re-applying IPv6 and restores+clears once DNS becomes readable' `
         ('f1Rem=' + $repF1.RemainingCount + ' f1Rest=' + $repF1.RestoredCount + ' f2Rest=' + $repF2.RestoredCount + ' dnsCalls=' + $script:r19fDns.Count + ' v6Calls=' + $script:r19fV6.Count)
 
-    # R19g (F02): corrupted pending-adapter-restore.json is preserved (never deleted or overwritten) on merge failure
-    $r19gBackup = Join-Path $tmpRoot 'r19g\backup'
-    New-Item -ItemType Directory -Path $r19gBackup -Force | Out-Null
-    $r19gPath = Join-Path $r19gBackup 'pending-adapter-restore.json'
-    $corruptRaw = '{corrupt-pending-json'
-    [System.IO.File]::WriteAllText($r19gPath, $corruptRaw, (New-Object System.Text.UTF8Encoding($false)))
-    $mCorrupt = Merge-GuardPendingAdapterRestore -BackupDir $r19gBackup -NewPendingItems @() -RestoredItems @()
-    $afterCorrupt = if (Test-Path -LiteralPath $r19gPath) { [System.IO.File]::ReadAllText($r19gPath, [System.Text.Encoding]::UTF8) } else { '' }
-    Assert-True ($mCorrupt.ReadFailed -and ($mCorrupt.TotalPendingCount -eq -1) -and ($afterCorrupt -eq $corruptRaw)) `
-        'R19g: Merge-GuardPendingAdapterRestore preserves corrupted pending-adapter-restore.json and reports ReadFailed' `
-        ('readFailed=' + $mCorrupt.ReadFailed + ' kept=' + ($afterCorrupt -eq $corruptRaw))
+    # R19g (F02): syntax-corrupted, empty, or structurally invalid pending-adapter-restore.json is preserved on merge failure
+    $r19gCases = @(
+        @{ Name = 'syntax';   Raw = '{corrupt-pending-json' },
+        @{ Name = 'empty';    Raw = '   ' },
+        @{ Name = 'noAdapters'; Raw = '{"PendingCount":2}' },
+        @{ Name = 'countMismatch'; Raw = '{"PendingCount":2,"Adapters":[{"InterfaceGuid":"{11111111-1111-1111-1111-111111111111}"}]}' },
+        @{ Name = 'badEntry'; Raw = '{"PendingCount":1,"Adapters":[{}]}' }
+    )
+    $r19gAllOk = $true
+    $r19gFailedCase = ''
+    foreach ($tc in $r19gCases) {
+        $cDir = Join-Path $tmpRoot ('r19g_' + $tc.Name + '\backup')
+        New-Item -ItemType Directory -Path $cDir -Force | Out-Null
+        $cPath = Join-Path $cDir 'pending-adapter-restore.json'
+        [System.IO.File]::WriteAllText($cPath, $tc.Raw, (New-Object System.Text.UTF8Encoding($false)))
+        $mRes = Merge-GuardPendingAdapterRestore -BackupDir $cDir -NewPendingItems @() -RestoredItems @()
+        $afterRaw = if (Test-Path -LiteralPath $cPath) { [System.IO.File]::ReadAllText($cPath, [System.Text.Encoding]::UTF8) } else { '<DELETED>' }
+        if (-not ($mRes.ReadFailed -and ($mRes.TotalPendingCount -eq -1) -and ($afterRaw -eq $tc.Raw))) {
+            $r19gAllOk = $false
+            $r19gFailedCase = $tc.Name + '(readFailed=' + $mRes.ReadFailed + ',kept=' + ($afterRaw -eq $tc.Raw) + ')'
+            break
+        }
+    }
+    Assert-True $r19gAllOk `
+        'R19g: Merge-GuardPendingAdapterRestore preserves syntax-corrupted, empty, missing-Adapters, count-mismatched, and malformed pending-adapter-restore.json' `
+        $r19gFailedCase
 
     # ==================================================================
     # R20: v5.10.1 legacy UTF-8 BOM baseline upgrade & uninstall compatibility
