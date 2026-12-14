@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.7 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
+    AI-Net-Guard v5.10.8 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
 
 .DESCRIPTION
     Reads <Root>\backup\guard-policy.json (or -PolicyPath) and enforces all 17
@@ -505,7 +505,7 @@ $isFreshInstall = ($baselineState.Status -in @('NotInstalled', 'InstallInterrupt
 $modeLabel = if ($baselineState.Status -eq 'NotInstalled') { 'Initial Deployment' } elseif ($baselineState.Status -eq 'InstallInterrupted') { 'Resume Interrupted Deployment' } else { 'Incremental Update' }
 
 Write-Host ''
-Write-Host ('=== AI-Net-Guard v5.10.7 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
+Write-Host ('=== AI-Net-Guard v5.10.8 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
 Write-Note ('Root=' + $Root + '  V2rayNRoot=' + $V2rayNRoot + '  Preset=' + $policy.Preset + '  Baseline=' + $baselineState.Status)
 Add-ApplyStepRecord 'BaselineCheck' $baselineState.Status $modeLabel $baselineState.Status 'OK' $baselineState.Summary
 
@@ -569,18 +569,25 @@ if ($isFreshInstall) {
                 if ($db -and $db.Dns) {
                     $curInitAdapters = @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue)
                     $initPlan = Resolve-GuardAdapterRestorePlan -BackupEntries @($db.Dns) -CurrentAdapters $curInitAdapters
+                    $initRestoredOk = 0
                     foreach ($item in $initPlan.ToRestore) {
                         try {
+                            if (($item.Source -in @('Baseline', 'BaselineLegacy')) -and $item.SkipDnsUserModified) {
+                                $initCls = if ($item.PSObject.Properties['UserModifiedClassification'] -and $item.UserModifiedClassification) { [string]$item.UserModifiedClassification } else { 'OwnedUserModified' }
+                                Write-Warn ('DNS preserved (' + $initCls + '): ' + $item.CurrentAlias + ' (' + $item.UserModifiedReason + ')')
+                                continue
+                            }
                             if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
                                 Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction SilentlyContinue
                             }
                             else {
                                 Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ResetServerAddresses -ErrorAction SilentlyContinue
                             }
+                            $initRestoredOk++
                         }
                         catch { }
                     }
-                    Write-Note ('restored original adapter DNS by GUID (LockPhysicalDns=false; restored=' + $initPlan.RestoredCount + ', disconnected=' + $initPlan.DisconnectedCount + ')')
+                    Write-Note ('restored original adapter DNS by GUID (LockPhysicalDns=false; restored=' + $initRestoredOk + ', disconnected=' + $initPlan.DisconnectedCount + ', preserved=' + $initPlan.UserModifiedDnsCount + ')')
                 }
                 try {
                     $cKeyInit = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
@@ -919,9 +926,16 @@ else {
         }
         if ($policy.LockPhysicalDns) {
             $dnsLockedAdapters = @(Get-PhysicalAdaptersAll)
+            $incompleteDnsSet = Get-GuardIncompleteDnsBackupGuidSet -DnsBackupEntries $(if ($dnsBackup -and $dnsBackup.Dns) { @($dnsBackup.Dns) } else { @() })
             $dnsOkAdapters = New-Object System.Collections.Generic.List[object]
             $dnsFailCount = 0
+            $dnsSkippedIncomplete = 0
             foreach ($pa in $dnsLockedAdapters) {
+                if (-not (Test-GuardAdapterDnsWriteAllowed -Adapter $pa -IncompleteSet $incompleteDnsSet)) {
+                    $dnsSkippedIncomplete++
+                    Write-Warn ('SKIPPED DNS write on "' + $pa.Name + '": original DNS backup is incomplete')
+                    continue
+                }
                 try {
                     Set-DnsClientServerAddress -InterfaceAlias $pa.Name -ServerAddresses $targetDns -ErrorAction Stop
                     $dnsOkAdapters.Add($pa)
@@ -933,11 +947,11 @@ else {
                 }
             }
             Update-ApplyAdapterOwnership -Adapters $dnsOkAdapters.ToArray() -DnsServers @($targetDns)
-            if ($dnsFailCount -eq 0) {
+            if ($dnsFailCount -eq 0 -and $dnsSkippedIncomplete -eq 0) {
                 Write-Ok ('LockPhysicalDns = ON (physical adapters locked to ' + $targetDns + ')')
             }
             else {
-                Write-Warn ('LockPhysicalDns = ON (locked=' + $dnsOkAdapters.Count + ', failed=' + $dnsFailCount + ')')
+                Write-Warn ('LockPhysicalDns = ON (locked=' + $dnsOkAdapters.Count + ', failed=' + $dnsFailCount + ', skipped_incomplete_backup=' + $dnsSkippedIncomplete + ')')
             }
         }
         else {
@@ -1415,16 +1429,26 @@ else {
 # ------------------------------------------------------------------ Common Finalization (Mode Pass, ACL before Tasks, Tasks, Deferred Commit)
 if ($applyExitCode -eq 0) {
     if ($policy.StrictNrptDoh) {
-        $strictDnsAdapters = @(Get-PhysicalAdaptersAll | Where-Object { $_.Status -eq 'Up' })
-        foreach ($pa in $strictDnsAdapters) {
+        $strictBaseDns = if ($dnsBackup -and $dnsBackup.Dns) { @($dnsBackup.Dns) } else { $dbStrict = Get-BaselineDnsObject; if ($dbStrict -and $dbStrict.Dns) { @($dbStrict.Dns) } else { @() } }
+        $strictIncompleteSet = Get-GuardIncompleteDnsBackupGuidSet -DnsBackupEntries $strictBaseDns
+        $strictCandidates = @(Get-PhysicalAdaptersAll | Where-Object { $_.Status -eq 'Up' })
+        $strictDnsAdapters = New-Object System.Collections.Generic.List[object]
+        foreach ($pa in $strictCandidates) {
+            if (-not (Test-GuardAdapterDnsWriteAllowed -Adapter $pa -IncompleteSet $strictIncompleteSet)) {
+                Write-Warn ('SKIPPED Strict DoH DNS write on "' + $pa.Name + '": original DNS backup is incomplete')
+                continue
+            }
             Set-DnsClientServerAddress -InterfaceAlias $pa.Name -ServerAddresses '1.1.1.1' -ErrorAction Stop
             $dnsState = @(Get-DnsClientServerAddress -InterfaceIndex $pa.ifIndex -AddressFamily IPv4 -ErrorAction Stop |
                 ForEach-Object { @($_.ServerAddresses) })
             if (($dnsState.Count -ne 1) -or ($dnsState[0] -ne '1.1.1.1')) {
                 throw ('Strict NRPT DoH physical DNS readback mismatch on ' + $pa.Name + ': ' + ($dnsState -join ','))
             }
+            $strictDnsAdapters.Add($pa)
         }
-        Update-ApplyAdapterOwnership -Adapters $strictDnsAdapters -DnsServers @('1.1.1.1')
+        if ($strictDnsAdapters.Count -gt 0) {
+            Update-ApplyAdapterOwnership -Adapters $strictDnsAdapters.ToArray() -DnsServers @('1.1.1.1')
+        }
     }
     Write-Step 'synchronizing proxy node & multi-core companion firewall rules'
     $syncNodeScript = Get-PolicyScriptPath '10-sync-node-rule.ps1'
@@ -1615,7 +1639,7 @@ if ($applyExitCode -eq 0) {
         if (-not $finalizeRes.PolicyCommitted) {
             $applyExitCode = 5
             Add-ApplyStepRecord 'PolicyCommit' 'Staged' 'Committed' 'Failed' 'Failed' $finalizeRes.ErrorMessage
-            Write-Host ('[FAILED] AI-Net-Guard v5.10.7 failed while committing last-good policy: ' + $finalizeRes.ErrorMessage) -ForegroundColor Red
+            Write-Host ('[FAILED] AI-Net-Guard v5.10.8 failed while committing last-good policy: ' + $finalizeRes.ErrorMessage) -ForegroundColor Red
             if ($pendingRollbackCancel) {
                 Write-Warn 'AI-Guard-Test-Rollback safety timer remains armed because the final policy commit failed.'
             }
@@ -1672,11 +1696,11 @@ if ($applyExitCode -eq 0) {
     Write-Host ''
     if ($applyErrors.Count -gt 0) {
         $applyExitCode = 5
-        Write-Host ('[FAILED] AI-Net-Guard v5.10.7 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
+        Write-Host ('[FAILED] AI-Net-Guard v5.10.8 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
         foreach ($ae in $applyErrors) { Write-Host ('  - ' + $ae) -ForegroundColor Red }
     }
     elseif ($applyExitCode -eq 0) {
-        Write-Host '[SUCCESS] AI-Net-Guard v5.10.7 configuration applied successfully.' -ForegroundColor Green
+        Write-Host '[SUCCESS] AI-Net-Guard v5.10.8 configuration applied successfully.' -ForegroundColor Green
     }
 }
 }

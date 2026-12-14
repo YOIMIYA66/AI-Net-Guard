@@ -1115,3 +1115,13 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
 2. **损坏待恢复 JSON 保护（F02，`scripts/lib-guard-recovery.ps1`、`09-rollback.ps1`、`19-emergency-rescue.ps1`）**：`Merge-GuardPendingAdapterRestore` 读取/解析失败时保留原文件并返回 `ReadFailed=$true`，阻止覆写/删除与元数据误清理（补 `R19g`）。
 3. **DNS 重试不重复写 IPv6 + 三入口一致（F03/F04）**：`Invoke-GuardPendingAdapterReplay` 在 IPv6 恢复后仅保留 `Ipv6Binding=$null` 的 DNS 重试项；`09-rollback.ps1` 与 `19-emergency-rescue.ps1` 同样不再将 `DnsUnreadable` 计入 `$restoredItems`（强化 `R19f`、补 `R18e`）。
 4. **提示文案与应急卸载待确认反馈（F05/F06，`07-mode.ps1`、`14-apply-policy.ps1`、`19-emergency-rescue.ps1`、`LocalizationService.cs`）**：中英文文案准确区分离线/DNS 不可读/用户改写；`19-emergency-rescue.ps1 -Mode Uninstall` 透传 `PENDING_ACTION:` 并输出 `RECOVERED_WITH_PENDING`（保持退出码兼容）。
+
+---
+
+### 16.37 v5.10.8：最终冻结维护补丁——原始 DNS 备份全路径保护与待恢复三入口统一（2026-12-14）
+
+在 `v5.10.7` 基础上闭环最后 3 处低频恢复边界并正式进入功能冻结期：
+
+1. **原始 DNS 备份不完整全路径保护（`scripts/lib-guard-recovery.ps1`、`01-dns-hardening.ps1`、`14-apply-policy.ps1`、`07-mode.ps1`）**：新增 `Resolve-GuardAdapterDnsBackupEntry`、`Get-GuardIncompleteDnsBackupGuidSet`、`Test-GuardAdapterDnsWriteAllowed`；首次部署、增量开启、Strict DoH、Watchdog 漂移修复均跳过 `DnsBackupComplete=$false` 网卡，首次部署关闭 `LockPhysicalDns` 恢复遵守 `SkipDnsUserModified`，离线待恢复记录保留 `DnsBackupComplete` 并在重放时保护 DNS 不写入、独立恢复 IPv6（补 `R18f`）。
+2. **待恢复 JSON 三入口统一结构校验（`scripts/lib-guard-recovery.ps1`）**：抽取共享 `Read-GuardPendingAdapterRestore`，统一覆盖 `Sync-`、`Merge-`、`Invoke-` 三入口（扩展 `R19g`）。
+3. **Quick 应急恢复统计拆分（`scripts/19-emergency-rescue.ps1`）**：将 `user_modified_preserved` 与 `dns_unreadable_deferred` 分开统计（更新 `R18e`）。

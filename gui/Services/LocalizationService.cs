@@ -84,8 +84,8 @@ namespace AiNetGuard.Gui.Services
 
         private static readonly Dictionary<string, string> StringsZh = new Dictionary<string, string>
         {
-            ["AppTitle"] = "AI-Net-Guard v5.10.7 — Windows 内核级防泄漏与智能分流配置中心",
-            ["HeaderVersionBadge"] = "v5.10.7 原生桌面版",
+            ["AppTitle"] = "AI-Net-Guard v5.10.8 — Windows 内核级防泄漏与智能分流配置中心",
+            ["HeaderVersionBadge"] = "v5.10.8 原生桌面版",
             ["HeaderSubtitle"] = "Windows 内核级 WFP 失败关闭防泄漏 · 国内直连白名单 · 无常驻事件自愈配置中心",
             ["RescueBtn"] = "应急脱困",
             ["RescueBtnToolTip"] = "仅撤销 AI-Net-Guard 出站阻断与规则，保留原防火墙入站策略与原始备份，并分项校验结果",
@@ -204,8 +204,8 @@ namespace AiNetGuard.Gui.Services
 
         private static readonly Dictionary<string, string> StringsEn = new Dictionary<string, string>
         {
-            ["AppTitle"] = "AI-Net-Guard v5.10.7 — Windows Kernel Leak Shield & Smart Split-Tunneling",
-            ["HeaderVersionBadge"] = "v5.10.7 Native Desktop",
+            ["AppTitle"] = "AI-Net-Guard v5.10.8 — Windows Kernel Leak Shield & Smart Split-Tunneling",
+            ["HeaderVersionBadge"] = "v5.10.8 Native Desktop",
             ["HeaderSubtitle"] = "Windows Kernel WFP Fail-Closed Leak Shield · Domestic Direct Whitelist · Zero-Resident Config Center",
             ["RescueBtn"] = "Rescue",
             ["RescueBtnToolTip"] = "Release only AI-Net-Guard blocks while preserving inbound policy and original backups, with verified results",

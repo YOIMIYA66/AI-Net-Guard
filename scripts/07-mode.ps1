@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.7 - zero-resident static guard, persistent GUI/CLI policy engine, multi-core auto node sync, drift quarantine, SMHNR hardening, and event-task manager.
+    AI-Net-Guard v5.10.8 - zero-resident static guard, persistent GUI/CLI policy engine, multi-core auto node sync, drift quarantine, SMHNR hardening, and event-task manager.
 
 .DESCRIPTION
     The guard itself is 100% STATIC in Windows kernel WFP (BFE / tcpip.sys):
@@ -1888,7 +1888,7 @@ function Register-ZeroResidentEventTask([string]$ModeScriptPath, [string]$ExtraF
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>AI-Net-Guard v5.10.7 zero-resident network &amp; sleep-resume event handler (wakes on TUN/NIC connect/disconnect, boot, and standby resume; 0 MB idle RAM).</Description>
+    <Description>AI-Net-Guard v5.10.8 zero-resident network &amp; sleep-resume event handler (wakes on TUN/NIC connect/disconnect, boot, and standby resume; 0 MB idle RAM).</Description>
   </RegistrationInfo>
   <Triggers>
     <BootTrigger>
@@ -2126,7 +2126,7 @@ function Show-Status {
     else { 'stopped' }
 
     Write-Host ''
-    Write-Host '=== AI-Net-Guard v5.10.7 Status (read-only) ===' -ForegroundColor Cyan
+    Write-Host '=== AI-Net-Guard v5.10.8 Status (read-only) ===' -ForegroundColor Cyan
     Write-Host ('TUN : ' + $tunLabel + '   core : ' + $coreLabel)
     if (Get-Command Get-GuardBaselineState -ErrorAction SilentlyContinue) {
         $bSt = Get-GuardBaselineState -BackupDir (Join-Path $Root 'backup')
@@ -2401,7 +2401,7 @@ function Show-Status {
 }
 
 function Invoke-UpgradeV54 {
-    Say '[+] upgrading live installation in-place to AI-Net-Guard v5.10.7 (zero-resident + multi-core + SMHNR-off + sleep-resume)...'
+    Say '[+] upgrading live installation in-place to AI-Net-Guard v5.10.8 (zero-resident + multi-core + SMHNR-off + sleep-resume)...'
 
     # 1. Backfill new rollback fields into existing DNS baseline JSON without altering original values
     $bf = Join-Path $Root 'backup\baseline.json'
@@ -3327,6 +3327,7 @@ function Ensure-Guard {
     # 6. pure .NET DNS & IPv6 fast check (<2 ms; loads DnsClient/NetAdapter CIM ONLY if drifted)
     $nrptActive = Test-AiGuardNrptActiveFast
     $dnsChanged = $false
+    $watchdogIncompleteDnsSet = $null
 
     foreach ($ni in @(Get-ActivePhysicalNicsFast)) {
         if ($guardPolicy.LockPhysicalDns -and -not $nrptActive -and $ni.Supports([System.Net.NetworkInformation.NetworkInterfaceComponent]::IPv4)) {
@@ -3334,6 +3335,15 @@ function Ensure-Guard {
                 Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } |
                 ForEach-Object { $_.IPAddressToString })
             if (($v4Dns -join ',') -ne $DnsServer) {
+                if (Get-Command Get-GuardIncompleteDnsBackupGuidSet -ErrorAction SilentlyContinue) {
+                    if ($null -eq $watchdogIncompleteDnsSet) {
+                        $watchdogIncompleteDnsSet = Get-GuardIncompleteDnsBackupGuidSet -BackupDir (Join-Path $Root 'backup')
+                    }
+                    if (-not (Test-GuardAdapterDnsWriteAllowed -Adapter $ni -IncompleteSet $watchdogIncompleteDnsSet)) {
+                        Write-MonitorLog ('SKIPPED DNS repair on ' + $ni.Name + ': original DNS backup is incomplete')
+                        continue
+                    }
+                }
                 try {
                     if (Get-Command Save-GuardAdapterOwnershipLedger -ErrorAction SilentlyContinue) {
                         $niGuidDns = if (Get-Command ConvertTo-GuardNormalizedGuid -ErrorAction SilentlyContinue) { ConvertTo-GuardNormalizedGuid -Guid ([string]$ni.Id) } else { [string]$ni.Id }

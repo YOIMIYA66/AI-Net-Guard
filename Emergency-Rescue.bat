@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
-title AI-Net-Guard v5.10.7 应急网络恢复工具 (Emergency Rescue)
+title AI-Net-Guard v5.10.8 应急网络恢复工具 (Emergency Rescue)
 
 :: Parse CLI arguments: [--mode quick|uninstall|reset] [--non-interactive] [--root <dir>] [--confirm-system-reset]
 set "RESCUE_MODE="
@@ -58,7 +58,7 @@ if "%RESCUE_MODE%"=="" (
         set "RESCUE_MODE=quick"
     ) else (
         echo ===============================================================================
-        echo              AI-Net-Guard v5.10.7 分级应急网络恢复工具
+        echo              AI-Net-Guard v5.10.8 分级应急网络恢复工具
         echo ===============================================================================
         echo.
         echo 请选择恢复模式（所有模式均保留用户原有防火墙入站默认策略，绝不强制开放入站）：
