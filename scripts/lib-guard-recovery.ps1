@@ -1,8 +1,8 @@
-# AI-Net-Guard v5.10.6 - shared recovery, baseline integrity, adapter GUID matching,
+# AI-Net-Guard v5.10.7 - shared recovery, baseline integrity, adapter GUID matching,
 # scoped system proxy management, commit orchestration, and rescue engine helpers.
 # Pure ASCII script. Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
-$script:GuardRecoveryVersion = '5.10.6'
+$script:GuardRecoveryVersion = '5.10.7'
 $script:GuardBaselineSchemaVersion = 2
 
 function Write-GuardUtf8NoBomAtomic {
@@ -1198,8 +1198,14 @@ function Merge-GuardPendingAdapterRestore {
             if ($obj -and $obj.PSObject.Properties['DnsBackupPath']) { $existingDnsBackupPath = [string]$obj.DnsBackupPath }
         }
         catch {
-            $existingItems = @()
-            $existingDnsBackupPath = ''
+            return [pscustomobject]@{
+                Path              = $existingPath
+                TotalPendingCount = -1
+                CarriedOverCount  = 0
+                Items             = [object[]]@()
+                ReadFailed        = $true
+                ErrorMessage      = ('failed to read/parse existing pending-adapter-restore.json (file preserved): ' + $_.Exception.Message)
+            }
         }
     }
 
@@ -1268,6 +1274,8 @@ function Merge-GuardPendingAdapterRestore {
         TotalPendingCount = $merged.Count
         CarriedOverCount  = $carriedOver
         Items             = [object[]]$merged.ToArray()
+        ReadFailed        = $false
+        ErrorMessage      = ''
     }
 }
 
@@ -1414,7 +1422,15 @@ function Invoke-GuardPendingAdapterReplay {
                 }
             }
             if ($dnsUnreadable) {
-                $remaining.Add($item)
+                $retryItem = [ordered]@{}
+                foreach ($prop in $item.PSObject.Properties) {
+                    $retryItem[$prop.Name] = $prop.Value
+                }
+                if ($hasIpv6) {
+                    $retryItem['Ipv6Binding'] = $null
+                    if ($retryItem.Contains('HasIpv6State')) { $retryItem['HasIpv6State'] = $false }
+                }
+                $remaining.Add([pscustomobject]$retryItem)
             }
             else {
                 $restored.Add($alias + ' [' + $g + ']')
@@ -2564,7 +2580,18 @@ function Get-GuardRollbackTimerState {
     }
 
     try {
-        $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        $task = $null
+        try {
+            $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+        }
+        catch {
+            $errMsg = [string]$_.Exception.Message
+            $fqid = if ($_.FullyQualifiedErrorId) { [string]$_.FullyQualifiedErrorId } else { '' }
+            if ($fqid -match 'ObjectNotFound|CmdletizationQuery_NotFound' -or $errMsg -match '(?i)No MSFT_ScheduledTask objects found|cannot find the file|not found') {
+                return [pscustomobject]@{ Armed = $false; Verified = $true; Enabled = $false; ExpiresAt = $null; Detail = 'task not registered' }
+            }
+            return [pscustomobject]@{ Armed = $false; Verified = $false; Enabled = $false; ExpiresAt = $null; Detail = ('readback failed: ' + $errMsg) }
+        }
         if (-not $task) {
             return [pscustomobject]@{ Armed = $false; Verified = $true; Enabled = $false; ExpiresAt = $null; Detail = 'task not registered' }
         }
@@ -2606,28 +2633,45 @@ function Resolve-GuardRetryRollbackVerification {
 
     if ($AlreadyPendingCancel) {
         return [pscustomobject]@{
-            TimerWasArmed      = $false
-            VerificationRan    = $false
+            TimerWasArmed        = $false
+            TimerVerified        = $true
+            VerificationRan      = $false
             ShouldCancelRollback = $true
-            VerificationFailed = $false
-            Forced             = $false
-            VerifyResult       = $null
-            FailureMessage     = ''
-            TimerDetail        = ''
+            VerificationFailed   = $false
+            Forced               = $false
+            VerifyResult         = $null
+            FailureMessage       = ''
+            TimerDetail          = ''
         }
     }
 
     $timerSt = if ($null -ne $TimerStateHook) { & $TimerStateHook } else { Get-GuardRollbackTimerState }
+    $timerVerified = ($null -ne $timerSt) -and ((-not $timerSt.PSObject.Properties['Verified']) -or [bool]$timerSt.Verified)
+    if (-not $timerVerified) {
+        $unvDetail = if ($timerSt -and $timerSt.PSObject.Properties['Detail'] -and $timerSt.Detail) { [string]$timerSt.Detail } else { 'rollback timer state query failed' }
+        return [pscustomobject]@{
+            TimerWasArmed        = $false
+            TimerVerified        = $false
+            VerificationRan      = $false
+            ShouldCancelRollback = $false
+            VerificationFailed   = $false
+            Forced               = $false
+            VerifyResult         = $null
+            FailureMessage       = $unvDetail
+            TimerDetail          = $unvDetail
+        }
+    }
     if (-not ($timerSt -and $timerSt.Armed)) {
         return [pscustomobject]@{
-            TimerWasArmed      = $false
-            VerificationRan    = $false
+            TimerWasArmed        = $false
+            TimerVerified        = $true
+            VerificationRan      = $false
             ShouldCancelRollback = $false
-            VerificationFailed = $false
-            Forced             = $false
-            VerifyResult       = $null
-            FailureMessage     = ''
-            TimerDetail        = $(if ($timerSt) { [string]$timerSt.Detail } else { '' })
+            VerificationFailed   = $false
+            Forced               = $false
+            VerifyResult         = $null
+            FailureMessage       = ''
+            TimerDetail          = $(if ($timerSt) { [string]$timerSt.Detail } else { '' })
         }
     }
 
@@ -2650,37 +2694,40 @@ function Resolve-GuardRetryRollbackVerification {
 
     if ($depVer -and $depVer.CanCommit) {
         return [pscustomobject]@{
-            TimerWasArmed      = $true
-            VerificationRan    = $true
+            TimerWasArmed        = $true
+            TimerVerified        = $true
+            VerificationRan      = $true
             ShouldCancelRollback = $true
-            VerificationFailed = $false
-            Forced             = $false
-            VerifyResult       = $depVer
-            FailureMessage     = ''
-            TimerDetail        = [string]$timerSt.Detail
+            VerificationFailed   = $false
+            Forced               = $false
+            VerifyResult         = $depVer
+            FailureMessage       = ''
+            TimerDetail          = [string]$timerSt.Detail
         }
     }
     if ($ForceCommit) {
         return [pscustomobject]@{
-            TimerWasArmed      = $true
-            VerificationRan    = $true
+            TimerWasArmed        = $true
+            TimerVerified        = $true
+            VerificationRan      = $true
             ShouldCancelRollback = $true
-            VerificationFailed = $false
-            Forced             = $true
-            VerifyResult       = $depVer
-            FailureMessage     = $failMsg
-            TimerDetail        = [string]$timerSt.Detail
+            VerificationFailed   = $false
+            Forced               = $true
+            VerifyResult         = $depVer
+            FailureMessage       = $failMsg
+            TimerDetail          = [string]$timerSt.Detail
         }
     }
     return [pscustomobject]@{
-        TimerWasArmed      = $true
-        VerificationRan    = $true
+        TimerWasArmed        = $true
+        TimerVerified        = $true
+        VerificationRan      = $true
         ShouldCancelRollback = $false
-        VerificationFailed = $true
-        Forced             = $false
-        VerifyResult       = $depVer
-        FailureMessage     = $failMsg
-        TimerDetail        = [string]$timerSt.Detail
+        VerificationFailed   = $true
+        Forced               = $false
+        VerifyResult         = $depVer
+        FailureMessage       = $failMsg
+        TimerDetail          = [string]$timerSt.Detail
     }
 }
 

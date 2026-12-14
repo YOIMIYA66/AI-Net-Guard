@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.6 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
+    AI-Net-Guard v5.10.7 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
 
 .DESCRIPTION
     Reads <Root>\backup\guard-policy.json (or -PolicyPath) and enforces all 17
@@ -505,7 +505,7 @@ $isFreshInstall = ($baselineState.Status -in @('NotInstalled', 'InstallInterrupt
 $modeLabel = if ($baselineState.Status -eq 'NotInstalled') { 'Initial Deployment' } elseif ($baselineState.Status -eq 'InstallInterrupted') { 'Resume Interrupted Deployment' } else { 'Incremental Update' }
 
 Write-Host ''
-Write-Host ('=== AI-Net-Guard v5.10.6 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
+Write-Host ('=== AI-Net-Guard v5.10.7 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
 Write-Note ('Root=' + $Root + '  V2rayNRoot=' + $V2rayNRoot + '  Preset=' + $policy.Preset + '  Baseline=' + $baselineState.Status)
 Add-ApplyStepRecord 'BaselineCheck' $baselineState.Status $modeLabel $baselineState.Status 'OK' $baselineState.Summary
 
@@ -948,7 +948,8 @@ else {
                 foreach ($item in $dnsRestorePlan.ToRestore) {
                     try {
                         if (($item.Source -in @('Baseline', 'BaselineLegacy')) -and $item.SkipDnsUserModified) {
-                            Write-Warn ('DNS preserved (user modified after install): ' + $item.CurrentAlias + ' (' + $item.UserModifiedReason + ')')
+                            $dCls = if ($item.PSObject.Properties['UserModifiedClassification'] -and $item.UserModifiedClassification) { [string]$item.UserModifiedClassification } else { 'OwnedUserModified' }
+                            Write-Warn ('DNS preserved (' + $dCls + '): ' + $item.CurrentAlias + ' (' + $item.UserModifiedReason + ')')
                             continue
                         }
                         if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
@@ -1557,7 +1558,12 @@ if ($applyExitCode -eq 0) {
         $retryRb = Resolve-GuardRetryRollbackVerification -AlreadyPendingCancel $false -ForceCommit ([bool]$ForceCommit) -VerifyHook {
             Invoke-GuardDeploymentVerify -V2rayNRoot $V2rayNRoot -TunName $TunName -AllowCnDirect ([bool]$policy.AllowCnDirect) -RequireHardenedDns ([bool]($policy.LockPhysicalDns -or $policy.StrictNrptDoh)) -ExpectedEgressIps $ExpectedEgressIps
         }
-        if ($retryRb.TimerWasArmed) {
+        if ($retryRb.PSObject.Properties['TimerVerified'] -and (-not $retryRb.TimerVerified)) {
+            Write-Warn ('could not verify AI-Guard-Test-Rollback timer state (' + $retryRb.TimerDetail + '); auto-rollback status is unknown')
+            Add-ApplyStepRecord 'RetryRollbackVerify' 'Unknown' 'Verified' 'Unverified' 'Warning' $retryRb.TimerDetail
+            $applyErrors.Add('rollback timer state unverified: ' + $retryRb.TimerDetail)
+        }
+        elseif ($retryRb.TimerWasArmed) {
             Write-Step ('detected armed AI-Guard-Test-Rollback (' + $retryRb.TimerDetail + '); re-verifying deployment before committing')
             if ($null -ne $retryRb.VerifyResult) { Write-GuardDeploymentVerifyReport -VerifyResult $retryRb.VerifyResult }
             if ($retryRb.ShouldCancelRollback) {
@@ -1589,11 +1595,17 @@ if ($applyExitCode -eq 0) {
     }
     elseif ($applyExitCode -eq 0) {
         $finalizeRes = Invoke-GuardFinalizePolicyCommit -CommitPolicyHook $txCommitPolicy -ShouldCancelRollback ([bool]$pendingRollbackCancel) -CancelRollbackHook {
-            $rbTask = Get-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -ErrorAction SilentlyContinue
-            if ($rbTask) {
+            $rbPre = Get-GuardRollbackTimerState
+            if (-not $rbPre.Verified) {
+                throw ('cannot verify AI-Guard-Test-Rollback before cancel: ' + $rbPre.Detail)
+            }
+            if ($rbPre.Armed -or $rbPre.Detail -ne 'task not registered') {
                 Unregister-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -Confirm:$false -ErrorAction Stop
-                $rbAfter = Get-ScheduledTask -TaskName 'AI-Guard-Test-Rollback' -ErrorAction SilentlyContinue
-                if ($rbAfter) {
+                $rbPost = Get-GuardRollbackTimerState
+                if (-not $rbPost.Verified) {
+                    throw ('cannot verify AI-Guard-Test-Rollback removal: ' + $rbPost.Detail)
+                }
+                if ($rbPost.Armed -or $rbPost.Detail -ne 'task not registered') {
                     throw 'AI-Guard-Test-Rollback still registered after Unregister-ScheduledTask'
                 }
                 Write-Ok 'auto-rollback safety timer cancelled (deployment verified & committed)'
@@ -1603,7 +1615,7 @@ if ($applyExitCode -eq 0) {
         if (-not $finalizeRes.PolicyCommitted) {
             $applyExitCode = 5
             Add-ApplyStepRecord 'PolicyCommit' 'Staged' 'Committed' 'Failed' 'Failed' $finalizeRes.ErrorMessage
-            Write-Host ('[FAILED] AI-Net-Guard v5.10.6 failed while committing last-good policy: ' + $finalizeRes.ErrorMessage) -ForegroundColor Red
+            Write-Host ('[FAILED] AI-Net-Guard v5.10.7 failed while committing last-good policy: ' + $finalizeRes.ErrorMessage) -ForegroundColor Red
             if ($pendingRollbackCancel) {
                 Write-Warn 'AI-Guard-Test-Rollback safety timer remains armed because the final policy commit failed.'
             }
@@ -1660,11 +1672,11 @@ if ($applyExitCode -eq 0) {
     Write-Host ''
     if ($applyErrors.Count -gt 0) {
         $applyExitCode = 5
-        Write-Host ('[FAILED] AI-Net-Guard v5.10.6 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
+        Write-Host ('[FAILED] AI-Net-Guard v5.10.7 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
         foreach ($ae in $applyErrors) { Write-Host ('  - ' + $ae) -ForegroundColor Red }
     }
     elseif ($applyExitCode -eq 0) {
-        Write-Host '[SUCCESS] AI-Net-Guard v5.10.6 configuration applied successfully.' -ForegroundColor Green
+        Write-Host '[SUCCESS] AI-Net-Guard v5.10.7 configuration applied successfully.' -ForegroundColor Green
     }
 }
 }

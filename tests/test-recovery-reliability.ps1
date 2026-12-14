@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.10.6 recovery reliability acceptance suite (R01-R16, R18-R21).
+# AI-Net-Guard v5.10.7 recovery reliability acceptance suite (R01-R16, R18-R21).
 # Pure ASCII script. Runs without Administrator privileges in isolated temp/HKCU sandboxes.
 # Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
@@ -28,7 +28,7 @@ function Assert-True {
     }
 }
 
-Write-Host '=== AI-Net-Guard v5.10.6 Recovery Reliability Acceptance Suite (R01-R16, R18-R21) ===' -ForegroundColor Cyan
+Write-Host '=== AI-Net-Guard v5.10.7 Recovery Reliability Acceptance Suite (R01-R16, R18-R21) ===' -ForegroundColor Cyan
 
 $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('ai-guard-rel-' + $PID + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8)))
 $sbRegRoot = 'HKCU:\Software\AI-Net-Guard-ProxyTest-' + $PID + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -378,6 +378,16 @@ try {
         'R09e: retry re-verifies before cancelling an armed rollback timer, keeps it armed on failure, and commits then cancels on success' `
         ('failCancel=' + $r09eFail.ShouldCancelRollback + ' passCancel=' + $r09ePass.ShouldCancelRollback + ' noneArmed=' + $r09eNone.TimerWasArmed + ' source=' + $r09eSourceOk)
 
+    # R09f (F01): rollback timer query failure (Verified=false) is distinguished from absent and blocks silent success
+    $r09fUnv = Resolve-GuardRetryRollbackVerification -AlreadyPendingCancel $false -ForceCommit $false `
+        -TimerStateHook { [pscustomobject]@{ Armed = $false; Verified = $false; Detail = 'readback failed: RPC unavailable' } } `
+        -VerifyHook { throw 'VerifyHook must not run when timer state is unverified' }
+    $r09fSourceOk = ($r09eSrc14 -match 'TimerVerified') -and ($r09eSrc14 -match 'cannot verify AI-Guard-Test-Rollback removal')
+    Assert-True ((-not $r09fUnv.TimerVerified) -and (-not $r09fUnv.TimerWasArmed) -and (-not $r09fUnv.VerificationRan) -and
+                 (-not $r09fUnv.ShouldCancelRollback) -and ($r09fUnv.FailureMessage -match 'RPC unavailable') -and $r09fSourceOk) `
+        'R09f: unverified rollback timer readback is surfaced distinctly from absent and guarded in 14-apply-policy.ps1' `
+        ('verified=' + $r09fUnv.TimerVerified + ' sourceOk=' + $r09fSourceOk)
+
     # ==================================================================
     # R10: User disabled ZeroResidentMonitor -> commit skips tasks cleanly, no error
     # ==================================================================
@@ -388,8 +398,8 @@ try {
         -InstallTasksHook { throw 'InstallTasksHook must not be called when ZeroResidentMonitor=false' } `
         -CancelRollbackHook { } -VerifyRollbackRemovedHook { return $true }
     $r10CommittedRaw = if (Test-Path -LiteralPath (Join-Path $r10Root 'logs\committed.txt')) { [System.IO.File]::ReadAllText((Join-Path $r10Root 'logs\committed.txt'), [System.Text.Encoding]::UTF8) } else { '' }
-    Assert-True ($r10Res.Success -and $r10Res.ExitCode -eq 0 -and (-not $r10Res.TasksRequired) -and $r10Res.TasksStatus -eq 'SkippedByPolicy' -and $r10Res.RollbackCancelled -and ($r10CommittedRaw -match 'version: 5\.10\.6')) `
-        'R10: ZeroResidentMonitor=false skips task install cleanly, cancels rollback, and writes v5.10.6 committed.txt'
+    Assert-True ($r10Res.Success -and $r10Res.ExitCode -eq 0 -and (-not $r10Res.TasksRequired) -and $r10Res.TasksStatus -eq 'SkippedByPolicy' -and $r10Res.RollbackCancelled -and ($r10CommittedRaw -match 'version: 5\.10\.7')) `
+        'R10: ZeroResidentMonitor=false skips task install cleanly, cancels rollback, and writes v5.10.7 committed.txt'
 
     # ==================================================================
     # R11: Domestic reachable, proxy egress unverified -> BasicConnectivity=Pass, ProxyEgress=Unconfirmed
@@ -412,8 +422,8 @@ try {
     # R12: Single-source policy-schema.json, docs, versions, exit codes 0-3, rollback timer parity
     # ==================================================================
     $schema = Get-GuardPolicySchema -Root $repoRoot
-    Assert-True ($null -ne $schema -and $schema.Version -eq '5.10.6' -and $schema.Policies.Count -eq 17 -and $schema.RollbackMinutesDefault -eq 45) `
-        'R12a: scripts\policy-schema.json defines Version=5.10.6, 17 policies, and RollbackMinutesDefault=45'
+    Assert-True ($null -ne $schema -and $schema.Version -eq '5.10.7' -and $schema.Policies.Count -eq 17 -and $schema.RollbackMinutesDefault -eq 45) `
+        'R12a: scripts\policy-schema.json defines Version=5.10.7, 17 policies, and RollbackMinutesDefault=45'
 
     $defEnabled = @($schema.Policies | Where-Object { [bool]$_.Default }).Count
     Assert-True ($defEnabled -eq 16) 'R12b: policy-schema.json has 16 default-enabled policies (StrictNrptDoh OFF)'
@@ -425,7 +435,7 @@ try {
     $commit08 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\08-commit.ps1'), [System.Text.Encoding]::UTF8)
     $csprojTxt = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\AI-Net-Guard.Gui.csproj'), [System.Text.Encoding]::UTF8)
     $locCsTxt = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\Services\LocalizationService.cs'), [System.Text.Encoding]::UTF8)
-    $relNotePath = Join-Path $repoRoot 'docs\releases\v5.10.6.md'
+    $relNotePath = Join-Path $repoRoot 'docs\releases\v5.10.7.md'
 
     $missingSchemaKeys = @()
     foreach ($p in $schema.Policies) {
@@ -448,11 +458,11 @@ try {
                    ($readmeZh -notmatch '\u4e0d\u4f9d\u8d56 PowerShell') -and ($readmeEn -notmatch 'without PowerShell') -and
                    ($commit08 -notmatch 'version: 5\.4') -and ($commit08 -notmatch 'Configuration v5\.4') -and
                    ($ap14Txt -match '\[int\]\$RollbackMinutes = 45') -and
-                   ($csprojTxt -match '<Version>5\.10\.6</Version>') -and
-                   ($locCsTxt -match 'v5\.10\.6') -and ($locCsTxt -notmatch '14 \u9879\u63a8\u8350\u9632\u62a4') -and ($locCsTxt -notmatch 'all 14 recommended') -and
+                   ($csprojTxt -match '<Version>5\.10\.7</Version>') -and
+                   ($locCsTxt -match 'v5\.10\.7') -and ($locCsTxt -notmatch '14 \u9879\u63a8\u8350\u9632\u62a4') -and ($locCsTxt -notmatch 'all 14 recommended') -and
                    ($mwTxt -match 'else if \(code == 2\)') -and ($mwTxt -match 'else if \(code == 7\)') -and
                    (Test-Path -LiteralPath $relNotePath)
-    Assert-True $docsAligned 'R12d: README.md/README_EN.md document all 4 verify-leak-test exit codes; docs, version 5.10.6, GUI handlers, 45-min rollback, and BAT ownership guard are aligned' `
+    Assert-True $docsAligned 'R12d: README.md/README_EN.md document all 4 verify-leak-test exit codes; docs, version 5.10.7, GUI handlers, 45-min rollback, and BAT ownership guard are aligned' `
         ('zhExit=' + $docsZhExit + ' enExit=' + $docsEnExit + ' batOwnership=' + $batOwnershipOk)
 
     # ==================================================================
@@ -538,7 +548,7 @@ try {
     Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyServer' -Value '127.0.0.1:10808' -Type String
     Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyOverride' -Value 'partial-write.local' -Type String
     $r14bState = [pscustomobject]@{
-        Version   = '5.10.6'
+        Version   = '5.10.7'
         UpdatedAt = (Get-Date).ToString('o')
         Users     = @(
             [pscustomobject]@{
@@ -704,6 +714,16 @@ try {
         'R18d: 09-rollback.ps1 emits PENDING_ACTION: prefix and distinguishes DnsUnreadable vs OwnedUserModified' `
         ('sourceOk=' + $r18dOk)
 
+    # R18e (F04/F05/F06): DnsUnreadable retained across rollback & quick rescue, wording updated, rescue Uninstall surfaces PENDING_ACTION
+    $src19R18e = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\19-emergency-rescue.ps1'), [System.Text.Encoding]::UTF8)
+    $src07R18e = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\07-mode.ps1'), [System.Text.Encoding]::UTF8)
+    $r18eOk = ($src09R18d -match 'dnsUnreadablePending') -and ($src09R18d -match 'ReadFailed') -and
+              ($src19R18e -match 'dnsUnreadablePending') -and ($src19R18e -match 'RECOVERED_WITH_PENDING') -and
+              ($src07R18e -match 'still pending restore')
+    Assert-True $r18eOk `
+        'R18e: rollback & rescue retain DnsUnreadable for retry, rescue Uninstall surfaces PENDING_ACTION, and wording is aligned' `
+        ('ok=' + $r18eOk)
+
     # ==================================================================
     # R19: USB adapter reconnect replay rewrites remaining pending items
     # ==================================================================
@@ -820,20 +840,33 @@ try {
         @{ InterfaceGuid = $guidF; OriginalName = 'USB-F'; Description = 'ASIX USB'; OriginalWasStatic = $false; OriginalIpv4Servers = @(); LastWrittenDns = @('223.5.5.5') }
     ))
     $script:r19fDns = New-Object System.Collections.Generic.List[object]
+    $script:r19fV6 = New-Object System.Collections.Generic.List[object]
     $liveF = @([pscustomobject]@{ Name = 'USB-F-Now'; InterfaceGuid = $guidF; Status = 'Up' })
     $repF1 = Invoke-GuardPendingAdapterReplay -BackupDir $r19fBackup -CurrentAdapters $liveF `
         -ApplyDnsHook { param($Alias, $WasStatic, $Servers) $script:r19fDns.Add($Alias) } `
-        -ApplyIpv6Hook { param($Alias, $Enable) } `
+        -ApplyIpv6Hook { param($Alias, $Enable) $script:r19fV6.Add($Alias) } `
         -CurrentDnsMap @{}
     $repF2 = Invoke-GuardPendingAdapterReplay -BackupDir $r19fBackup -CurrentAdapters $liveF `
         -ApplyDnsHook { param($Alias, $WasStatic, $Servers) $script:r19fDns.Add($Alias) } `
-        -ApplyIpv6Hook { param($Alias, $Enable) } `
+        -ApplyIpv6Hook { param($Alias, $Enable) $script:r19fV6.Add($Alias) } `
         -CurrentDnsMap @{ $guidF = @('223.5.5.5') }
     $r19fPendStillExists = Test-Path -LiteralPath (Join-Path $r19fBackup 'pending-adapter-restore.json')
     Assert-True (($repF1.RestoredCount -eq 0) -and ($repF1.RemainingCount -eq 1) -and ($repF1.UserModifiedDnsCount -eq 1) -and ($repF1.UserModifiedDns[0].Classification -eq 'DnsUnreadable') -and
-                 ($repF2.RestoredCount -eq 1) -and ($repF2.RemainingCount -eq 0) -and ($script:r19fDns.Count -eq 1) -and (-not $r19fPendStillExists)) `
-        'R19f: USB replay retains DnsUnreadable item for retry and restores+clears once DNS becomes readable' `
-        ('f1Rem=' + $repF1.RemainingCount + ' f1Rest=' + $repF1.RestoredCount + ' f2Rest=' + $repF2.RestoredCount + ' f2Rem=' + $repF2.RemainingCount + ' dnsCalls=' + $script:r19fDns.Count)
+                 ($repF2.RestoredCount -eq 1) -and ($repF2.RemainingCount -eq 0) -and ($script:r19fDns.Count -eq 1) -and ($script:r19fV6.Count -eq 1) -and (-not $r19fPendStillExists)) `
+        'R19f: USB replay retains DnsUnreadable item for retry without re-applying IPv6 and restores+clears once DNS becomes readable' `
+        ('f1Rem=' + $repF1.RemainingCount + ' f1Rest=' + $repF1.RestoredCount + ' f2Rest=' + $repF2.RestoredCount + ' dnsCalls=' + $script:r19fDns.Count + ' v6Calls=' + $script:r19fV6.Count)
+
+    # R19g (F02): corrupted pending-adapter-restore.json is preserved (never deleted or overwritten) on merge failure
+    $r19gBackup = Join-Path $tmpRoot 'r19g\backup'
+    New-Item -ItemType Directory -Path $r19gBackup -Force | Out-Null
+    $r19gPath = Join-Path $r19gBackup 'pending-adapter-restore.json'
+    $corruptRaw = '{corrupt-pending-json'
+    [System.IO.File]::WriteAllText($r19gPath, $corruptRaw, (New-Object System.Text.UTF8Encoding($false)))
+    $mCorrupt = Merge-GuardPendingAdapterRestore -BackupDir $r19gBackup -NewPendingItems @() -RestoredItems @()
+    $afterCorrupt = if (Test-Path -LiteralPath $r19gPath) { [System.IO.File]::ReadAllText($r19gPath, [System.Text.Encoding]::UTF8) } else { '' }
+    Assert-True ($mCorrupt.ReadFailed -and ($mCorrupt.TotalPendingCount -eq -1) -and ($afterCorrupt -eq $corruptRaw)) `
+        'R19g: Merge-GuardPendingAdapterRestore preserves corrupted pending-adapter-restore.json and reports ReadFailed' `
+        ('readFailed=' + $mCorrupt.ReadFailed + ' kept=' + ($afterCorrupt -eq $corruptRaw))
 
     # ==================================================================
     # R20: v5.10.1 legacy UTF-8 BOM baseline upgrade & uninstall compatibility
