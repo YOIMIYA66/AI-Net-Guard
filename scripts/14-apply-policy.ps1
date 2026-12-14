@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.5 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
+    AI-Net-Guard v5.10.6 - idempotent policy orchestrator for GUI & CLI (fresh deploy + incremental toggle apply).
 
 .DESCRIPTION
     Reads <Root>\backup\guard-policy.json (or -PolicyPath) and enforces all 17
@@ -505,7 +505,7 @@ $isFreshInstall = ($baselineState.Status -in @('NotInstalled', 'InstallInterrupt
 $modeLabel = if ($baselineState.Status -eq 'NotInstalled') { 'Initial Deployment' } elseif ($baselineState.Status -eq 'InstallInterrupted') { 'Resume Interrupted Deployment' } else { 'Incremental Update' }
 
 Write-Host ''
-Write-Host ('=== AI-Net-Guard v5.10.5 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
+Write-Host ('=== AI-Net-Guard v5.10.6 Policy Engine (' + $modeLabel + ') ===') -ForegroundColor Cyan
 Write-Note ('Root=' + $Root + '  V2rayNRoot=' + $V2rayNRoot + '  Preset=' + $policy.Preset + '  Baseline=' + $baselineState.Status)
 Add-ApplyStepRecord 'BaselineCheck' $baselineState.Status $modeLabel $baselineState.Status 'OK' $baselineState.Summary
 
@@ -1603,7 +1603,7 @@ if ($applyExitCode -eq 0) {
         if (-not $finalizeRes.PolicyCommitted) {
             $applyExitCode = 5
             Add-ApplyStepRecord 'PolicyCommit' 'Staged' 'Committed' 'Failed' 'Failed' $finalizeRes.ErrorMessage
-            Write-Host ('[FAILED] AI-Net-Guard v5.10.5 failed while committing last-good policy: ' + $finalizeRes.ErrorMessage) -ForegroundColor Red
+            Write-Host ('[FAILED] AI-Net-Guard v5.10.6 failed while committing last-good policy: ' + $finalizeRes.ErrorMessage) -ForegroundColor Red
             if ($pendingRollbackCancel) {
                 Write-Warn 'AI-Guard-Test-Rollback safety timer remains armed because the final policy commit failed.'
             }
@@ -1660,11 +1660,11 @@ if ($applyExitCode -eq 0) {
     Write-Host ''
     if ($applyErrors.Count -gt 0) {
         $applyExitCode = 5
-        Write-Host ('[FAILED] AI-Net-Guard v5.10.5 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
+        Write-Host ('[FAILED] AI-Net-Guard v5.10.6 policy application finished with ' + $applyErrors.Count + ' error(s):') -ForegroundColor Red
         foreach ($ae in $applyErrors) { Write-Host ('  - ' + $ae) -ForegroundColor Red }
     }
     elseif ($applyExitCode -eq 0) {
-        Write-Host '[SUCCESS] AI-Net-Guard v5.10.5 configuration applied successfully.' -ForegroundColor Green
+        Write-Host '[SUCCESS] AI-Net-Guard v5.10.6 configuration applied successfully.' -ForegroundColor Green
     }
 }
 }

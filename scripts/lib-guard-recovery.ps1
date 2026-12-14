@@ -1,8 +1,8 @@
-# AI-Net-Guard v5.10.5 - shared recovery, baseline integrity, adapter GUID matching,
+# AI-Net-Guard v5.10.6 - shared recovery, baseline integrity, adapter GUID matching,
 # scoped system proxy management, commit orchestration, and rescue engine helpers.
 # Pure ASCII script. Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
-$script:GuardRecoveryVersion = '5.10.5'
+$script:GuardRecoveryVersion = '5.10.6'
 $script:GuardBaselineSchemaVersion = 2
 
 function Write-GuardUtf8NoBomAtomic {
@@ -786,6 +786,7 @@ function Resolve-GuardAdapterRestorePlan {
             SkipDnsUserModified = $false
             CurrentDns          = [string[]]@()
             LastWrittenDns      = [string[]]@()
+            Classification      = ''
             UserModifiedReason  = ''
         }
         $guidKey = ConvertTo-GuardNormalizedGuid -Guid ([string]$Target.InterfaceGuid)
@@ -818,6 +819,7 @@ function Resolve-GuardAdapterRestorePlan {
         if ($null -eq $curDns) {
             $result.SkipDnsUserModified = $true
             $result.LastWrittenDns = [string[]]$lastDns
+            $result.Classification = 'DnsUnreadable'
             $result.UserModifiedReason = 'current DNS could not be read; preserved current setting to avoid silent overwrite (confirm manually)'
             $userModifiedDns.Add([pscustomobject]@{
                 CurrentAlias   = [string]$Target.Name
@@ -835,6 +837,7 @@ function Resolve-GuardAdapterRestorePlan {
             $result.SkipDnsUserModified = $true
             $result.CurrentDns = [string[]]$curDns
             $result.LastWrittenDns = [string[]]$lastDns
+            $result.Classification = 'OwnedUserModified'
             $result.UserModifiedReason = 'current DNS (' + ($curDns -join ',') + ') differs from last AI-Net-Guard write (' + ($lastDns -join ',') + '); preserved user DNS change'
             $userModifiedDns.Add([pscustomobject]@{
                 CurrentAlias   = [string]$Target.Name
@@ -882,6 +885,7 @@ function Resolve-GuardAdapterRestorePlan {
                     SkipDnsUserModified = [bool]$dnsClass.SkipDnsUserModified
                     CurrentDns          = [string[]]$dnsClass.CurrentDns
                     LastWrittenDns      = [string[]]$dnsClass.LastWrittenDns
+                    UserModifiedClassification = [string]$dnsClass.Classification
                     UserModifiedReason  = [string]$dnsClass.UserModifiedReason
                 })
             }
@@ -934,6 +938,7 @@ function Resolve-GuardAdapterRestorePlan {
                 SkipDnsUserModified = [bool]$dnsClass.SkipDnsUserModified
                 CurrentDns          = [string[]]$dnsClass.CurrentDns
                 LastWrittenDns      = [string[]]$dnsClass.LastWrittenDns
+                UserModifiedClassification = [string]$dnsClass.Classification
                 UserModifiedReason  = [string]$dnsClass.UserModifiedReason
             })
         }
@@ -1335,6 +1340,7 @@ function Invoke-GuardPendingAdapterReplay {
         if ($item.PSObject.Properties['Ipv4Servers'] -and $null -ne $item.Ipv4Servers) { $servers = @($item.Ipv4Servers | Where-Object { $_ }) }
         $hasIpv6 = ($item.PSObject.Properties.Name -contains 'Ipv6Binding') -and ($null -ne $item.Ipv6Binding)
         $skipDnsUserModified = $false
+        $dnsUnreadable = $false
         if (-not $isHotplugOnly -and $ownershipLedger.ContainsKey($g)) {
             $ownEntry = $ownershipLedger[$g]
             if ($ownEntry.PSObject.Properties['LastWrittenDns'] -and $null -ne $ownEntry.LastWrittenDns) {
@@ -1361,6 +1367,7 @@ function Invoke-GuardPendingAdapterReplay {
                     }
                     if (($null -eq $curDns) -or ((ConvertTo-GuardDnsSetText $curDns) -ne (ConvertTo-GuardDnsSetText $lastDns))) {
                         $skipDnsUserModified = $true
+                        $dnsUnreadable = ($null -eq $curDns)
                         $noticeDns = @()
                         if ($null -ne $curDns) { $noticeDns = @($curDns) }
                         $reason = if ($null -eq $curDns) {
@@ -1406,7 +1413,12 @@ function Invoke-GuardPendingAdapterReplay {
                     Disable-NetAdapterBinding -Name $alias -ComponentID 'ms_tcpip6' -ErrorAction Stop
                 }
             }
-            $restored.Add($alias + ' [' + $g + ']')
+            if ($dnsUnreadable) {
+                $remaining.Add($item)
+            }
+            else {
+                $restored.Add($alias + ' [' + $g + ']')
+            }
         }
         catch {
             $errors.Add($alias + ': ' + $_.Exception.Message)

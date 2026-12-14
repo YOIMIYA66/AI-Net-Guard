@@ -105,3 +105,4 @@ git tag v5.8.x ─> .github/workflows/release-exe.yml ─> GitHub Release（自�
 | [`docs/releases/v5.10.3.md`](releases/v5.10.3.md) | v5.10.3 发布说明（代理写前快照持久化与失败关闭、网卡 DNS 归属账本、GUI/CLI 校验统一、增量崩溃日志与 USB 待恢复重放、R01–R16/R18–R21 行为门禁） |
 | [`docs/releases/v5.10.4.md`](releases/v5.10.4.md) | v5.10.4 稳定性收尾发布说明（先持久化策略再撤回滚定时器、正常基线卸载保留用户手改 DNS、重装保留离线 USB 待恢复记录、增量 DNS 报错修正，进入维护模式） |
 | [`docs/releases/v5.10.5.md`](releases/v5.10.5.md) | v5.10.5 微型维护补丁说明（首次失败后重试清理遗留回滚任务、多次卸载按 GUID 合并离线 USB 待恢复记录、无法读取 DNS 防静默覆盖与重放用户改写保护） |
+| [`docs/releases/v5.10.6.md`](releases/v5.10.6.md) | v5.10.6 收尾维护补丁说明（正常卸载保留 DNS 统一输出 `PENDING_ACTION:` 并区分用户改写/不可读、USB 网卡重连重放遇 `DnsUnreadable` 保留待恢复重试机会） |
