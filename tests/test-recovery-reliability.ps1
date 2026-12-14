@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.10.7 recovery reliability acceptance suite (R01-R16, R18-R21).
+# AI-Net-Guard v5.10.8 recovery reliability acceptance suite (R01-R16, R18-R21).
 # Pure ASCII script. Runs without Administrator privileges in isolated temp/HKCU sandboxes.
 # Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
@@ -28,7 +28,7 @@ function Assert-True {
     }
 }
 
-Write-Host '=== AI-Net-Guard v5.10.7 Recovery Reliability Acceptance Suite (R01-R16, R18-R21) ===' -ForegroundColor Cyan
+Write-Host '=== AI-Net-Guard v5.10.8 Recovery Reliability Acceptance Suite (R01-R16, R18-R21) ===' -ForegroundColor Cyan
 
 $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('ai-guard-rel-' + $PID + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8)))
 $sbRegRoot = 'HKCU:\Software\AI-Net-Guard-ProxyTest-' + $PID + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -407,8 +407,8 @@ try {
         -InstallTasksHook { throw 'InstallTasksHook must not be called when ZeroResidentMonitor=false' } `
         -CancelRollbackHook { } -VerifyRollbackRemovedHook { return $true }
     $r10CommittedRaw = if (Test-Path -LiteralPath (Join-Path $r10Root 'logs\committed.txt')) { [System.IO.File]::ReadAllText((Join-Path $r10Root 'logs\committed.txt'), [System.Text.Encoding]::UTF8) } else { '' }
-    Assert-True ($r10Res.Success -and $r10Res.ExitCode -eq 0 -and (-not $r10Res.TasksRequired) -and $r10Res.TasksStatus -eq 'SkippedByPolicy' -and $r10Res.RollbackCancelled -and ($r10CommittedRaw -match 'version: 5\.10\.7')) `
-        'R10: ZeroResidentMonitor=false skips task install cleanly, cancels rollback, and writes v5.10.7 committed.txt'
+    Assert-True ($r10Res.Success -and $r10Res.ExitCode -eq 0 -and (-not $r10Res.TasksRequired) -and $r10Res.TasksStatus -eq 'SkippedByPolicy' -and $r10Res.RollbackCancelled -and ($r10CommittedRaw -match 'version: 5\.10\.8')) `
+        'R10: ZeroResidentMonitor=false skips task install cleanly, cancels rollback, and writes v5.10.8 committed.txt'
 
     # ==================================================================
     # R11: Domestic reachable, proxy egress unverified -> BasicConnectivity=Pass, ProxyEgress=Unconfirmed
@@ -431,8 +431,8 @@ try {
     # R12: Single-source policy-schema.json, docs, versions, exit codes 0-3, rollback timer parity
     # ==================================================================
     $schema = Get-GuardPolicySchema -Root $repoRoot
-    Assert-True ($null -ne $schema -and $schema.Version -eq '5.10.7' -and $schema.Policies.Count -eq 17 -and $schema.RollbackMinutesDefault -eq 45) `
-        'R12a: scripts\policy-schema.json defines Version=5.10.7, 17 policies, and RollbackMinutesDefault=45'
+    Assert-True ($null -ne $schema -and $schema.Version -eq '5.10.8' -and $schema.Policies.Count -eq 17 -and $schema.RollbackMinutesDefault -eq 45) `
+        'R12a: scripts\policy-schema.json defines Version=5.10.8, 17 policies, and RollbackMinutesDefault=45'
 
     $defEnabled = @($schema.Policies | Where-Object { [bool]$_.Default }).Count
     Assert-True ($defEnabled -eq 16) 'R12b: policy-schema.json has 16 default-enabled policies (StrictNrptDoh OFF)'
@@ -444,7 +444,7 @@ try {
     $commit08 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\08-commit.ps1'), [System.Text.Encoding]::UTF8)
     $csprojTxt = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\AI-Net-Guard.Gui.csproj'), [System.Text.Encoding]::UTF8)
     $locCsTxt = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\Services\LocalizationService.cs'), [System.Text.Encoding]::UTF8)
-    $relNotePath = Join-Path $repoRoot 'docs\releases\v5.10.7.md'
+    $relNotePath = Join-Path $repoRoot 'docs\releases\v5.10.8.md'
 
     $missingSchemaKeys = @()
     foreach ($p in $schema.Policies) {
@@ -467,11 +467,11 @@ try {
                    ($readmeZh -notmatch '\u4e0d\u4f9d\u8d56 PowerShell') -and ($readmeEn -notmatch 'without PowerShell') -and
                    ($commit08 -notmatch 'version: 5\.4') -and ($commit08 -notmatch 'Configuration v5\.4') -and
                    ($ap14Txt -match '\[int\]\$RollbackMinutes = 45') -and
-                   ($csprojTxt -match '<Version>5\.10\.7</Version>') -and
-                   ($locCsTxt -match 'v5\.10\.7') -and ($locCsTxt -notmatch '14 \u9879\u63a8\u8350\u9632\u62a4') -and ($locCsTxt -notmatch 'all 14 recommended') -and
+                   ($csprojTxt -match '<Version>5\.10\.8</Version>') -and
+                   ($locCsTxt -match 'v5\.10\.8') -and ($locCsTxt -notmatch '14 \u9879\u63a8\u8350\u9632\u62a4') -and ($locCsTxt -notmatch 'all 14 recommended') -and
                    ($mwTxt -match 'else if \(code == 2\)') -and ($mwTxt -match 'else if \(code == 7\)') -and
                    (Test-Path -LiteralPath $relNotePath)
-    Assert-True $docsAligned 'R12d: README.md/README_EN.md document all 4 verify-leak-test exit codes; docs, version 5.10.7, GUI handlers, 45-min rollback, and BAT ownership guard are aligned' `
+    Assert-True $docsAligned 'R12d: README.md/README_EN.md document all 4 verify-leak-test exit codes; docs, version 5.10.8, GUI handlers, 45-min rollback, and BAT ownership guard are aligned' `
         ('zhExit=' + $docsZhExit + ' enExit=' + $docsEnExit + ' batOwnership=' + $batOwnershipOk)
 
     # ==================================================================
@@ -557,7 +557,7 @@ try {
     Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyServer' -Value '127.0.0.1:10808' -Type String
     Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyOverride' -Value 'partial-write.local' -Type String
     $r14bState = [pscustomobject]@{
-        Version   = '5.10.7'
+        Version   = '5.10.8'
         UpdatedAt = (Get-Date).ToString('o')
         Users     = @(
             [pscustomobject]@{
@@ -735,23 +735,52 @@ try {
         'R18e: rollback & rescue retain DnsUnreadable for retry, rescue summary separates user_modified vs dns_unreadable, Uninstall surfaces PENDING_ACTION, and wording is aligned' `
         ('ok=' + $r18eOk)
 
-    # R18f: first-deploy DNS backup read failure is never defaulted to DHCP and incomplete backups never overwrite DNS on rollback
-    $bStaticOk = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid '{12121212-1111-1111-1111-111111111111}' -Description 'Intel' -DnsReadOk $true -Servers @('10.1.1.53') -RegReadOk $true -RegNameServer '10.1.1.53' -Ipv6Binding $true
-    $bDhcpOk = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid '{12121212-1111-1111-1111-111111111111}' -Description 'Intel' -DnsReadOk $true -Servers @('192.168.1.1') -RegReadOk $true -RegNameServer '' -Ipv6Binding $true
-    $bDnsFail = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid '{12121212-1111-1111-1111-111111111111}' -Description 'Intel' -DnsReadOk $false -Servers @() -RegReadOk $true -RegNameServer '' -Ipv6Binding $true
-    $bRegFail = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid '{12121212-1111-1111-1111-111111111111}' -Description 'Intel' -DnsReadOk $true -Servers @('10.1.1.53') -RegReadOk $false -RegNameServer '' -Ipv6Binding $true
-    $bStaticEmpty = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid '{12121212-1111-1111-1111-111111111111}' -Description 'Intel' -DnsReadOk $true -Servers @() -RegReadOk $true -RegNameServer '10.1.1.53' -Ipv6Binding $true
-    $planInc = Resolve-GuardAdapterRestorePlan -BackupEntries @($bDnsFail) -CurrentAdapters @([pscustomobject]@{ Name = 'Eth0'; InterfaceGuid = '{12121212-1111-1111-1111-111111111111}'; InterfaceDescription = 'Intel'; Status = 'Up' })
+    # R18f: first-deploy DNS backup read failure is never defaulted to DHCP, blocked across all write/repair paths, and preserves DNS on offline replay while restoring IPv6
+    $guidInc1 = '{12121212-1111-1111-1111-111111111111}'
+    $guidOk1  = '{34343434-2222-2222-2222-222222222222}'
+    $bStaticOk = Resolve-GuardAdapterDnsBackupEntry -Name 'EthOk' -InterfaceGuid $guidOk1 -Description 'Intel' -DnsReadOk $true -Servers @('10.1.1.53') -RegReadOk $true -RegNameServer '10.1.1.53' -Ipv6Binding $true
+    $bDhcpOk = Resolve-GuardAdapterDnsBackupEntry -Name 'EthDhcp' -InterfaceGuid '{56565656-3333-3333-3333-333333333333}' -Description 'Intel' -DnsReadOk $true -Servers @('192.168.1.1') -RegReadOk $true -RegNameServer '' -Ipv6Binding $true
+    $bDnsFail = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid $guidInc1 -Description 'Intel' -DnsReadOk $false -Servers @() -RegReadOk $true -RegNameServer '' -Ipv6Binding $true
+    $bRegFail = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid $guidInc1 -Description 'Intel' -DnsReadOk $true -Servers @('10.1.1.53') -RegReadOk $false -RegNameServer '' -Ipv6Binding $true
+    $bStaticEmpty = Resolve-GuardAdapterDnsBackupEntry -Name 'Eth0' -InterfaceGuid $guidInc1 -Description 'Intel' -DnsReadOk $true -Servers @() -RegReadOk $true -RegNameServer '10.1.1.53' -Ipv6Binding $true
+    $bLegacyEntry = [pscustomobject]@{ Name = 'EthLegacy'; InterfaceGuid = '{78787878-4444-4444-4444-444444444444}'; Description = 'Intel'; WasStatic = $false; Ipv4Servers = @(); Ipv6Binding = $true }
+    $planInc = Resolve-GuardAdapterRestorePlan -BackupEntries @($bDnsFail) -CurrentAdapters @([pscustomobject]@{ Name = 'Eth0'; InterfaceGuid = $guidInc1; InterfaceDescription = 'Intel'; Status = 'Up' })
+    # Verify write-guard set blocks incomplete-backup adapter (both GUID & Id shapes) while allowing complete & legacy adapters
+    $incSet = Get-GuardIncompleteDnsBackupGuidSet -DnsBackupEntries @($bStaticOk, $bDnsFail, $bLegacyEntry)
+    $guardBlocksIncGuid = -not (Test-GuardAdapterDnsWriteAllowed -Adapter ([pscustomobject]@{ Name = 'Eth0'; InterfaceGuid = $guidInc1 }) -IncompleteSet $incSet)
+    $guardBlocksIncId   = -not (Test-GuardAdapterDnsWriteAllowed -Adapter ([pscustomobject]@{ Name = 'Eth0'; Id = $guidInc1 }) -IncompleteSet $incSet)
+    $guardAllowsOk      = Test-GuardAdapterDnsWriteAllowed -Adapter ([pscustomobject]@{ Name = 'EthOk'; InterfaceGuid = $guidOk1 }) -IncompleteSet $incSet
+    $guardAllowsLegacy  = Test-GuardAdapterDnsWriteAllowed -Adapter ([pscustomobject]@{ Name = 'EthLegacy'; InterfaceGuid = '{78787878-4444-4444-4444-444444444444}' }) -IncompleteSet $incSet
+    # Verify offline adapter preserves DnsBackupComplete=$false into pending-adapter-restore.json and replay writes DNS 0 times while restoring IPv6 once
+    $r18fDir = Join-Path $tmpRoot 'r18f\backup'
+    New-Item -ItemType Directory -Path $r18fDir -Force | Out-Null
+    $planOfflineInc = Resolve-GuardAdapterRestorePlan -BackupEntries @($bDnsFail) -CurrentAdapters @()
+    [void](Write-GuardPendingAdapterRestore -BackupDir $r18fDir -PendingItems @($planOfflineInc.DisconnectedPending))
+    $script:r18fDnsCalls = 0
+    $script:r18fV6Calls = 0
+    $repInc = Invoke-GuardPendingAdapterReplay -BackupDir $r18fDir -CurrentAdapters @([pscustomobject]@{ Name = 'Eth0-Now'; InterfaceGuid = $guidInc1; Status = 'Up' }) `
+        -ApplyDnsHook { param($Alias, $WasStatic, $Servers) $script:r18fDnsCalls++ } `
+        -ApplyIpv6Hook { param($Alias, $Enable) $script:r18fV6Calls++ }
     $src01R18f = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\01-dns-hardening.ps1'), [System.Text.Encoding]::UTF8)
+    $src14R18f = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\14-apply-policy.ps1'), [System.Text.Encoding]::UTF8)
+    $src07R18f = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\07-mode.ps1'), [System.Text.Encoding]::UTF8)
+    $r18fWiringOk = ($src01R18f -match 'Resolve-GuardAdapterDnsBackupEntry') -and ($src01R18f -match 'dnsWritableAdapters') -and
+                    ($src14R18f -match 'initPlan\.ToRestore[\s\S]{0,400}SkipDnsUserModified') -and
+                    ($src14R18f -match 'Test-GuardAdapterDnsWriteAllowed') -and
+                    ($src14R18f -match 'strictIncompleteSet') -and
+                    ($src07R18f -match 'watchdogIncompleteDnsSet')
     $r18fOk = $bStaticOk.DnsBackupComplete -and $bStaticOk.WasStatic -and
               $bDhcpOk.DnsBackupComplete -and (-not $bDhcpOk.WasStatic) -and
               (-not $bDnsFail.DnsBackupComplete) -and (-not $bRegFail.DnsBackupComplete) -and (-not $bStaticEmpty.DnsBackupComplete) -and
               ($planInc.ToRestore.Count -eq 1) -and $planInc.ToRestore[0].SkipDnsUserModified -and
               ($planInc.ToRestore[0].UserModifiedClassification -eq 'DnsBackupIncomplete') -and
-              ($src01R18f -match 'Resolve-GuardAdapterDnsBackupEntry') -and ($src01R18f -match 'dnsWritableAdapters')
+              $guardBlocksIncGuid -and $guardBlocksIncId -and $guardAllowsOk -and $guardAllowsLegacy -and
+              ($planOfflineInc.DisconnectedPending.Count -eq 1) -and ($planOfflineInc.DisconnectedPending[0].DnsBackupComplete -eq $false) -and
+              ($repInc.FailedCount -eq 0) -and ($repInc.RestoredCount -eq 1) -and ($script:r18fDnsCalls -eq 0) -and ($script:r18fV6Calls -eq 1) -and
+              $r18fWiringOk
     Assert-True $r18fOk `
-        'R18f: first-deploy DNS backup read failure is flagged incomplete, skipped before DNS write, and never reset to DHCP on rollback' `
-        ('staticOk=' + $bStaticOk.DnsBackupComplete + ' dnsFail=' + $bDnsFail.DnsBackupComplete + ' regFail=' + $bRegFail.DnsBackupComplete + ' staticEmpty=' + $bStaticEmpty.DnsBackupComplete + ' planCls=' + $(if ($planInc.ToRestore.Count -gt 0) { $planInc.ToRestore[0].UserModifiedClassification } else { 'none' }))
+        'R18f: DnsBackupComplete=false is blocked across 01/14/07 write paths, preserved on offline replay (0 DNS writes, 1 IPv6 restore), and keeps legacy baselines compatible' `
+        ('guard=' + $guardBlocksIncGuid + '/' + $guardBlocksIncId + '/' + $guardAllowsOk + '/' + $guardAllowsLegacy + ' replayDns=' + $script:r18fDnsCalls + ' replayV6=' + $script:r18fV6Calls + ' wire=' + $r18fWiringOk)
 
     # ==================================================================
     # R19: USB adapter reconnect replay rewrites remaining pending items

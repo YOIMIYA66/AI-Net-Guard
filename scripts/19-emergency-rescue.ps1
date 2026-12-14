@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.7 - three-tier offline emergency network rescue tool.
+    AI-Net-Guard v5.10.8 - three-tier offline emergency network rescue tool.
 
 .DESCRIPTION
     Replaces destructive one-shot reset with three explicit recovery tiers:
@@ -76,7 +76,7 @@ foreach ($cand in @((Join-Path $PSScriptRoot 'lib-guard-common.ps1'), (Join-Path
 }
 if ($libCommon) { . $libCommon }
 
-Write-RescueLog ('=== AI-Net-Guard v5.10.7 Emergency Rescue (Mode=' + $Mode + ', Root=' + $Root + ') ===') 'Cyan'
+Write-RescueLog ('=== AI-Net-Guard v5.10.8 Emergency Rescue (Mode=' + $Mode + ', Root=' + $Root + ') ===') 'Cyan'
 
 # ------------------------------------------------------------------ Mode 2: Full Uninstall
 if ($Mode -eq 'Uninstall') {

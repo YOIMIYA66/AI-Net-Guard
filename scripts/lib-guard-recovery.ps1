@@ -1,8 +1,8 @@
-# AI-Net-Guard v5.10.7 - shared recovery, baseline integrity, adapter GUID matching,
+# AI-Net-Guard v5.10.8 - shared recovery, baseline integrity, adapter GUID matching,
 # scoped system proxy management, commit orchestration, and rescue engine helpers.
 # Pure ASCII script. Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
-$script:GuardRecoveryVersion = '5.10.7'
+$script:GuardRecoveryVersion = '5.10.8'
 $script:GuardBaselineSchemaVersion = 2
 
 function Write-GuardUtf8NoBomAtomic {
@@ -885,6 +885,8 @@ function Resolve-GuardAdapterRestorePlan {
         $ipv4Servers = if ($entry.PSObject.Properties['Ipv4Servers'] -and $null -ne $entry.Ipv4Servers) { @($entry.Ipv4Servers | Where-Object { $_ }) } else { @() }
         $hasIpv6Prop = ($entry.PSObject.Properties.Name -contains 'Ipv6Binding') -and ($null -ne $entry.Ipv6Binding)
         $ipv6Binding = if ($hasIpv6Prop) { [bool]$entry.Ipv6Binding } else { $null }
+        $entryDnsIncomplete = ($entry.PSObject.Properties['DnsBackupComplete'] -and ($entry.DnsBackupComplete -eq $false)) -or ($wasStatic -and $ipv4Servers.Count -eq 0)
+        $entryDnsBackupError = if ($entry.PSObject.Properties['DnsBackupError'] -and $entry.DnsBackupError) { [string]$entry.DnsBackupError } else { '' }
 
         if ($origGuid) {
             if ($liveByGuid.ContainsKey($origGuid)) {
@@ -920,15 +922,17 @@ function Resolve-GuardAdapterRestorePlan {
                     'adapter currently disconnected or not present'
                 }
                 $disconnected.Add([pscustomobject]@{
-                    OriginalName  = $origName
-                    InterfaceGuid = $origGuid
-                    Description   = $origDesc
-                    WasStatic     = $wasStatic
-                    Ipv4Servers   = [string[]]$ipv4Servers
-                    HasIpv6State  = $hasIpv6Prop
-                    Ipv6Binding   = $ipv6Binding
-                    Source        = 'Baseline'
-                    Reason        = $reason
+                    OriginalName      = $origName
+                    InterfaceGuid     = $origGuid
+                    Description       = $origDesc
+                    WasStatic         = $wasStatic
+                    Ipv4Servers       = [string[]]$ipv4Servers
+                    HasIpv6State      = $hasIpv6Prop
+                    Ipv6Binding       = $ipv6Binding
+                    DnsBackupComplete = (-not $entryDnsIncomplete)
+                    DnsBackupError    = $entryDnsBackupError
+                    Source            = 'Baseline'
+                    Reason            = $reason
                 })
             }
             continue
@@ -1173,6 +1177,63 @@ function Resolve-GuardAdapterDnsBackupEntry {
     }
 }
 
+function Get-GuardIncompleteDnsBackupGuidSet {
+    param(
+        [AllowNull()][object[]]$DnsBackupEntries = $null,
+        [string]$BackupDir = ''
+    )
+
+    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $entries = $DnsBackupEntries
+    if ($null -eq $entries -and $BackupDir) {
+        try {
+            $bState = Get-GuardBaselineState -BackupDir $BackupDir
+            if ($bState -and $bState.HasDns -and $bState.DnsPath -and (Test-Path -LiteralPath $bState.DnsPath)) {
+                $raw = [System.IO.File]::ReadAllText($bState.DnsPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+                $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+                if ($obj -and $obj.PSObject.Properties['Dns'] -and $obj.Dns) { $entries = @($obj.Dns) }
+            }
+        }
+        catch { $entries = @() }
+    }
+    foreach ($e in @($entries)) {
+        if (-not $e) { continue }
+        $isExplicitIncomplete = ($e.PSObject.Properties['DnsBackupComplete'] -and ($e.DnsBackupComplete -eq $false))
+        $isStaticEmpty = ([bool]($e.PSObject.Properties['WasStatic'] -and $e.WasStatic) -and
+            @($e.Ipv4Servers | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -eq 0)
+        if ($isExplicitIncomplete -or $isStaticEmpty) {
+            if ($e.PSObject.Properties['InterfaceGuid'] -and $e.InterfaceGuid) {
+                $g = ConvertTo-GuardNormalizedGuid -Guid ([string]$e.InterfaceGuid)
+                if ($g) { [void]$set.Add($g) }
+            }
+            if ($e.PSObject.Properties['Name'] -and $e.Name) {
+                [void]$set.Add('name:' + ([string]$e.Name).ToLowerInvariant())
+            }
+        }
+    }
+    return $set
+}
+
+function Test-GuardAdapterDnsWriteAllowed {
+    param(
+        [AllowNull()]$Adapter,
+        [AllowNull()][object]$IncompleteSet = $null
+    )
+
+    if ($null -eq $Adapter -or $null -eq $IncompleteSet -or $IncompleteSet.Count -eq 0) { return $true }
+    $gRaw = ''
+    if ($Adapter.PSObject.Properties['InterfaceGuid'] -and $Adapter.InterfaceGuid) { $gRaw = [string]$Adapter.InterfaceGuid }
+    elseif ($Adapter.PSObject.Properties['Id'] -and $Adapter.Id) { $gRaw = [string]$Adapter.Id }
+    if ($gRaw) {
+        $g = ConvertTo-GuardNormalizedGuid -Guid $gRaw
+        if ($g -and $IncompleteSet.Contains($g)) { return $false }
+    }
+    if ($Adapter.PSObject.Properties['Name'] -and $Adapter.Name) {
+        if ($IncompleteSet.Contains('name:' + ([string]$Adapter.Name).ToLowerInvariant())) { return $false }
+    }
+    return $true
+}
+
 function Read-GuardPendingAdapterRestore {
     param([Parameter(Mandatory = $true)][string]$BackupDir)
 
@@ -1212,14 +1273,15 @@ function Read-GuardPendingAdapterRestore {
             }
             $chkSource = if ($chkItem.PSObject.Properties['Source'] -and $chkItem.Source) { [string]$chkItem.Source } else { '' }
             $chkHotplug = ($chkSource -in @('Hotplug', 'HotplugLegacy'))
+            $chkMarkedIncomplete = ($chkItem.PSObject.Properties['DnsBackupComplete'] -and ($chkItem.DnsBackupComplete -eq $false))
             if (-not $chkHotplug) {
                 if (-not ($chkItem.PSObject.Properties.Name -contains 'WasStatic') -or -not ($chkItem.WasStatic -is [bool])) {
                     throw 'pending-adapter-restore.json adapter entry missing valid WasStatic field'
                 }
-                if (-not ($chkItem.PSObject.Properties.Name -contains 'Ipv4Servers') -or $null -eq $chkItem.Ipv4Servers -or ($chkItem.Ipv4Servers -is [string]) -or ($chkItem.Ipv4Servers -is [ValueType])) {
+                if (-not ($chkItem.PSObject.Properties.Name -contains 'Ipv4Servers') -or (($null -ne $chkItem.Ipv4Servers) -and (($chkItem.Ipv4Servers -is [string]) -or ($chkItem.Ipv4Servers -is [ValueType])))) {
                     throw 'pending-adapter-restore.json adapter entry missing valid Ipv4Servers field'
                 }
-                if ($chkItem.WasStatic -and @($chkItem.Ipv4Servers | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -eq 0) {
+                if (-not $chkMarkedIncomplete -and $chkItem.WasStatic -and (($null -eq $chkItem.Ipv4Servers) -or (@($chkItem.Ipv4Servers | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -eq 0))) {
                     throw 'pending-adapter-restore.json static adapter entry has empty Ipv4Servers'
                 }
             }
@@ -1489,7 +1551,24 @@ function Invoke-GuardPendingAdapterReplay {
         $hasIpv6 = ($item.PSObject.Properties.Name -contains 'Ipv6Binding') -and ($null -ne $item.Ipv6Binding)
         $skipDnsUserModified = $false
         $dnsUnreadable = $false
-        if (-not $isHotplugOnly -and $ownershipLedger.ContainsKey($g)) {
+        $isDnsBackupIncomplete = (-not $isHotplugOnly) -and (
+            ($item.PSObject.Properties['DnsBackupComplete'] -and ($item.DnsBackupComplete -eq $false)) -or
+            ($wasStatic -and $servers.Count -eq 0)
+        )
+        if ($isDnsBackupIncomplete) {
+            $skipDnsUserModified = $true
+            $incErr = if ($item.PSObject.Properties['DnsBackupError'] -and $item.DnsBackupError) { [string]$item.DnsBackupError } else { 'original DNS backup incomplete' }
+            $userModifiedDns.Add([pscustomobject]@{
+                CurrentAlias   = [string]$alias
+                InterfaceGuid  = $g
+                OriginalName   = if ($item.PSObject.Properties['OriginalName'] -and $item.OriginalName) { [string]$item.OriginalName } else { '' }
+                CurrentDns     = [string[]]@()
+                LastWrittenDns = [string[]]@()
+                Classification = 'DnsBackupIncomplete'
+                Reason         = 'original DNS backup incomplete (' + $incErr + '); preserved current DNS during replay'
+            })
+        }
+        elseif (-not $isHotplugOnly -and $ownershipLedger.ContainsKey($g)) {
             $ownEntry = $ownershipLedger[$g]
             if ($ownEntry.PSObject.Properties['LastWrittenDns'] -and $null -ne $ownEntry.LastWrittenDns) {
                 $lastDns = @($ownEntry.LastWrittenDns | Where-Object { $null -ne $_ -and ([string]$_).Trim() } | ForEach-Object { ([string]$_).Trim() })
