@@ -1125,3 +1125,9 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
 1. **原始 DNS 备份不完整全路径保护（`scripts/lib-guard-recovery.ps1`、`01-dns-hardening.ps1`、`14-apply-policy.ps1`、`07-mode.ps1`）**：新增 `Resolve-GuardAdapterDnsBackupEntry`、`Get-GuardIncompleteDnsBackupGuidSet`、`Test-GuardAdapterDnsWriteAllowed`；首次部署、增量开启、Strict DoH、Watchdog 漂移修复均跳过 `DnsBackupComplete=$false` 网卡，首次部署关闭 `LockPhysicalDns` 恢复遵守 `SkipDnsUserModified`，离线待恢复记录保留 `DnsBackupComplete` 并在重放时保护 DNS 不写入、独立恢复 IPv6（补 `R18f`）。
 2. **待恢复 JSON 三入口统一结构校验（`scripts/lib-guard-recovery.ps1`）**：抽取共享 `Read-GuardPendingAdapterRestore`，统一覆盖 `Sync-`、`Merge-`、`Invoke-` 三入口（扩展 `R19g`）。
 3. **Quick 应急恢复统计拆分（`scripts/19-emergency-rescue.ps1`）**：将 `user_modified_preserved` 与 `dns_unreadable_deferred` 分开统计（更新 `R18e`）。
+
+---
+
+### 16.38 v5.10.9：最终维护补丁——部分应用提示与回滚文案准确化（2026-12-14）
+
+在 `v5.10.8` 基础上仅修正状态反馈：GUI 在退出码为 0 但有网卡跳过 DNS 写入或待恢复读取失败时显示黄色警告（`gui/MainWindow.xaml.cs`）；`scripts/09-rollback.ps1` 区分 `DnsUnreadable` / `DnsBackupIncomplete` / `OwnedUserModified` 保留原因；`scripts/14-apply-policy.ps1` 在待恢复文件读取失败时输出 `PARTIAL_NOTICE: pending_restore_read_failed`；测试更新 `R18d` 并新增 `R18g`（57 项）。无新功能，保持冻结。

@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.10.8 - rollback & baseline restore (100% thorough uninstaller)
+# AI-Net-Guard v5.10.9 - rollback & baseline restore (100% thorough uninstaller)
 [CmdletBinding()]
 param(
     [string]$Root = 'C:\AI-Net-Guard',
@@ -24,7 +24,7 @@ function Log ($msg) {
 }
 
 $DohServer = '223.5.5.5'
-Log ('AI-Net-Guard v5.10.8 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
+Log ('AI-Net-Guard v5.10.9 thorough rollback started' + $(if ($Auto) { ' (auto-rollback trigger)' } else { '' }))
 Log ('user: ' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
 
 # ------------------------------------------------------------------ admin check
@@ -334,7 +334,15 @@ elseif ($dnsBackup -and $dnsBackup.Dns) {
             if (($item.Source -in @('Baseline', 'BaselineLegacy')) -and $item.SkipDnsUserModified) {
                 $dnsClass = if ($item.PSObject.Properties['UserModifiedClassification'] -and $item.UserModifiedClassification) { [string]$item.UserModifiedClassification } else { 'OwnedUserModified' }
                 $itemDnsUnreadable = ($dnsClass -eq 'DnsUnreadable')
-                $dnsLabel = if ($itemDnsUnreadable) { 'current DNS unreadable; preserved to avoid silent overwrite' } else { 'modified by user after install' }
+                $dnsLabel = if ($dnsClass -eq 'DnsUnreadable') {
+                    'current DNS unreadable; preserved to avoid silent overwrite'
+                }
+                elseif ($dnsClass -eq 'DnsBackupIncomplete') {
+                    'original DNS backup incomplete at install; preserved to avoid overwriting with DHCP'
+                }
+                else {
+                    'modified by user after install'
+                }
                 $presMsg = 'DNS preserved (' + $dnsClass + '): ' + $item.CurrentAlias + ' (' + $item.UserModifiedReason + ')'
                 Log $presMsg
                 $pendingEntry = 'adapter "' + $item.CurrentAlias + '" DNS preserved (' + $dnsLabel + '): ' + $item.UserModifiedReason
@@ -840,7 +848,7 @@ else {
 try {
     $rbSummaryPath = Join-Path $LogDir ('rollback-result-' + $stamp + '.json')
     $rbSummaryObj = [pscustomobject]@{
-        Version        = '5.10.8'
+        Version        = '5.10.9'
         CompletedAt    = (Get-Date).ToString('o')
         ExitCode       = $rbExit
         BaselineStatus = $baselineState.Status

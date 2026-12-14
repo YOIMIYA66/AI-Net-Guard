@@ -1707,7 +1707,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
 
             ExpandConsole();
             SetBusy(true, LocalizationService.IsEnglish ? "Preparing engine payload & applying guard policy..." : "正在校验引擎组件并应用所选防护策略...", BusyOperationKind.ApplyPolicy);
-            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] " + (LocalizationService.IsEnglish ? "Applying AI-Net-Guard v5.10.8 Guard Policy..." : "开始应用 AI-Net-Guard v5.10.8 防护配置...") + " ==========");
+            AppendLog($"========== [{DateTime.Now:HH:mm:ss}] " + (LocalizationService.IsEnglish ? "Applying AI-Net-Guard v5.10.9 Guard Policy..." : "开始应用 AI-Net-Guard v5.10.9 防护配置...") + " ==========");
 
             try
             {
@@ -1727,15 +1727,52 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     args.Add(v2Root);
                 }
 
-                int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, AppendLog);
+                bool incompleteBackupDnsSkip = false;
+                bool pendingRestoreReadFailed = false;
+                Action<string> applyOnLine = line =>
+                {
+                    AppendLog(line);
+                    if (string.IsNullOrEmpty(line)) return;
+                    if (line.Contains("SKIPPED DNS write on") ||
+                        line.Contains("SKIPPED Strict DoH DNS write on") ||
+                        line.Contains("PARTIAL_NOTICE: dns_backup_incomplete"))
+                    {
+                        incompleteBackupDnsSkip = true;
+                    }
+                    if (line.Contains("PARTIAL_NOTICE: pending_restore_read_failed"))
+                    {
+                        pendingRestoreReadFailed = true;
+                    }
+                };
+
+                int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, applyOnLine);
                 await RefreshDashboardAsync(reloadPolicy: true);
 
                 if (code == 0)
                 {
                     string elapsed = FormatElapsedClock(_busyStopwatch?.Elapsed ?? TimeSpan.Zero);
-                    CompleteBusyTask(StatusTone.Success, LocalizationService.IsEnglish ? "Guard policy applied successfully" : "防护配置已成功应用并写入系统内核");
-                    AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 配置应用成功 (exit=0, 耗时 {elapsed}) ==========");
-                    await DismissBusyProgressAsync(afterModal: false);
+                    if (incompleteBackupDnsSkip)
+                    {
+                        CompleteBusyTask(StatusTone.Warning, LocalizationService.IsEnglish
+                            ? "Policy applied, but some adapters kept existing DNS due to incomplete original backup. Check the log."
+                            : "配置已应用，部分网卡因原始备份不完整而保留现有 DNS，请查看日志。");
+                        AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 配置已应用但存在部分告警 (exit=0, 耗时 {elapsed})：部分网卡因原始备份不完整而保留现有 DNS，请查看日志 ==========");
+                        await DismissBusyProgressAsync(afterModal: false);
+                    }
+                    else if (pendingRestoreReadFailed)
+                    {
+                        CompleteBusyTask(StatusTone.Warning, LocalizationService.IsEnglish
+                            ? "Policy applied, but pending-adapter-restore.json could not be read. Inspect pending-adapter-restore.json in the log."
+                            : "配置已应用，但 pending-adapter-restore.json 读取失败。请查看日志并检查 pending-adapter-restore.json。");
+                        AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 配置已应用但存在部分告警 (exit=0, 耗时 {elapsed})：pending-adapter-restore.json 读取失败，请查看日志 ==========");
+                        await DismissBusyProgressAsync(afterModal: false);
+                    }
+                    else
+                    {
+                        CompleteBusyTask(StatusTone.Success, LocalizationService.IsEnglish ? "Guard policy applied successfully" : "防护配置已成功应用并写入系统内核");
+                        AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 配置应用成功 (exit=0, 耗时 {elapsed}) ==========");
+                        await DismissBusyProgressAsync(afterModal: false);
+                    }
                 }
                 else
                 {

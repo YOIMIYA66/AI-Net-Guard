@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.8 - step 4: commit (verify invariants, install monitor tasks, then cancel auto-rollback).
+    AI-Net-Guard v5.10.9 - step 4: commit (verify invariants, install monitor tasks, then cancel auto-rollback).
 
 .DESCRIPTION
     Run this only after 03-verify.ps1 passed. Before removing the auto-rollback
@@ -87,7 +87,7 @@ if (Test-Path -LiteralPath $policyFile) {
     } catch { }
 }
 
-Write-Host '=== AI-Net-Guard v5.10.8 Commit Verification ===' -ForegroundColor Cyan
+Write-Host '=== AI-Net-Guard v5.10.9 Commit Verification ===' -ForegroundColor Cyan
 $ver = Invoke-GuardDeploymentVerify -V2rayNRoot $V2rayNRoot -TunName $TunName -AllowCnDirect $allowCn -RequireHardenedDns $requireHardenedDns -ExpectedEgressIps $ExpectedEgressIps
 
 Write-GuardDeploymentVerifyReport -VerifyResult $ver
