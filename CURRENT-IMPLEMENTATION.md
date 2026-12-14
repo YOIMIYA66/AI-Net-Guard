@@ -1093,3 +1093,14 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
    - 新增 `Merge-GuardPendingAdapterRestore`，仅移除本次已恢复项并保留此前卸载遗留的未插回 USB 网卡，同步修正汇总日志计数。
 3. **当前 DNS 不可读防静默覆盖 + 重放用户改写保护（`scripts/lib-guard-recovery.ps1`、`07-mode.ps1`、`19-emergency-rescue.ps1`）**：
    - 有归属记录但读取当前 DNS 失败时标记 `DnsUnreadable` 并保留现状输出 `PENDING_ACTION`（无归属记录的旧版升级仍兼容恢复）；`Invoke-GuardPendingAdapterReplay` 复用相同归属比对并在 `07-mode.ps1 -ReplayPendingAdapters` 展示保留提示（补 `R18c`、`R19e`）。
+
+---
+
+### 16.35 v5.10.6：收尾维护补丁——卸载 `PENDING_ACTION` 对齐与重放 `DnsUnreadable` 重试保留（2026-12-14）
+
+仅针对 `v5.10.5` 最终静态评审发现的 2 处低频边界做微型收尾修复：
+
+1. **卸载保留 DNS 统一输出 `PENDING_ACTION:`（`scripts/lib-guard-recovery.ps1`、`scripts/09-rollback.ps1`）**：
+   - `Resolve-GuardAdapterRestorePlan` 透传 `UserModifiedClassification`（`OwnedUserModified` / `DnsUnreadable`）；`09-rollback.ps1` 正常卸载保留 DNS 时同步记录 `PENDING_ACTION:` 前缀并区分原因，避免 GUI 误报“已完整恢复”（补 `R18d`）。
+2. **USB 网卡重放遇 `DnsUnreadable` 保留重试机会（`scripts/lib-guard-recovery.ps1`）**：
+   - `Invoke-GuardPendingAdapterReplay` 仅在 `OwnedUserModified` 时清除待恢复记录；当当前 DNS 暂时不可读（`DnsUnreadable`）时保留在 `pending-adapter-restore.json` 中供下次重放继续恢复（补 `R19f`）。

@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.10.5 recovery reliability acceptance suite (R01-R16, R18-R21).
+# AI-Net-Guard v5.10.6 recovery reliability acceptance suite (R01-R16, R18-R21).
 # Pure ASCII script. Runs without Administrator privileges in isolated temp/HKCU sandboxes.
 # Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
@@ -28,7 +28,7 @@ function Assert-True {
     }
 }
 
-Write-Host '=== AI-Net-Guard v5.10.5 Recovery Reliability Acceptance Suite (R01-R16, R18-R21) ===' -ForegroundColor Cyan
+Write-Host '=== AI-Net-Guard v5.10.6 Recovery Reliability Acceptance Suite (R01-R16, R18-R21) ===' -ForegroundColor Cyan
 
 $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('ai-guard-rel-' + $PID + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8)))
 $sbRegRoot = 'HKCU:\Software\AI-Net-Guard-ProxyTest-' + $PID + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -388,8 +388,8 @@ try {
         -InstallTasksHook { throw 'InstallTasksHook must not be called when ZeroResidentMonitor=false' } `
         -CancelRollbackHook { } -VerifyRollbackRemovedHook { return $true }
     $r10CommittedRaw = if (Test-Path -LiteralPath (Join-Path $r10Root 'logs\committed.txt')) { [System.IO.File]::ReadAllText((Join-Path $r10Root 'logs\committed.txt'), [System.Text.Encoding]::UTF8) } else { '' }
-    Assert-True ($r10Res.Success -and $r10Res.ExitCode -eq 0 -and (-not $r10Res.TasksRequired) -and $r10Res.TasksStatus -eq 'SkippedByPolicy' -and $r10Res.RollbackCancelled -and ($r10CommittedRaw -match 'version: 5\.10\.5')) `
-        'R10: ZeroResidentMonitor=false skips task install cleanly, cancels rollback, and writes v5.10.5 committed.txt'
+    Assert-True ($r10Res.Success -and $r10Res.ExitCode -eq 0 -and (-not $r10Res.TasksRequired) -and $r10Res.TasksStatus -eq 'SkippedByPolicy' -and $r10Res.RollbackCancelled -and ($r10CommittedRaw -match 'version: 5\.10\.6')) `
+        'R10: ZeroResidentMonitor=false skips task install cleanly, cancels rollback, and writes v5.10.6 committed.txt'
 
     # ==================================================================
     # R11: Domestic reachable, proxy egress unverified -> BasicConnectivity=Pass, ProxyEgress=Unconfirmed
@@ -412,8 +412,8 @@ try {
     # R12: Single-source policy-schema.json, docs, versions, exit codes 0-3, rollback timer parity
     # ==================================================================
     $schema = Get-GuardPolicySchema -Root $repoRoot
-    Assert-True ($null -ne $schema -and $schema.Version -eq '5.10.5' -and $schema.Policies.Count -eq 17 -and $schema.RollbackMinutesDefault -eq 45) `
-        'R12a: scripts\policy-schema.json defines Version=5.10.5, 17 policies, and RollbackMinutesDefault=45'
+    Assert-True ($null -ne $schema -and $schema.Version -eq '5.10.6' -and $schema.Policies.Count -eq 17 -and $schema.RollbackMinutesDefault -eq 45) `
+        'R12a: scripts\policy-schema.json defines Version=5.10.6, 17 policies, and RollbackMinutesDefault=45'
 
     $defEnabled = @($schema.Policies | Where-Object { [bool]$_.Default }).Count
     Assert-True ($defEnabled -eq 16) 'R12b: policy-schema.json has 16 default-enabled policies (StrictNrptDoh OFF)'
@@ -425,7 +425,7 @@ try {
     $commit08 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\08-commit.ps1'), [System.Text.Encoding]::UTF8)
     $csprojTxt = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\AI-Net-Guard.Gui.csproj'), [System.Text.Encoding]::UTF8)
     $locCsTxt = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\Services\LocalizationService.cs'), [System.Text.Encoding]::UTF8)
-    $relNotePath = Join-Path $repoRoot 'docs\releases\v5.10.5.md'
+    $relNotePath = Join-Path $repoRoot 'docs\releases\v5.10.6.md'
 
     $missingSchemaKeys = @()
     foreach ($p in $schema.Policies) {
@@ -448,11 +448,11 @@ try {
                    ($readmeZh -notmatch '\u4e0d\u4f9d\u8d56 PowerShell') -and ($readmeEn -notmatch 'without PowerShell') -and
                    ($commit08 -notmatch 'version: 5\.4') -and ($commit08 -notmatch 'Configuration v5\.4') -and
                    ($ap14Txt -match '\[int\]\$RollbackMinutes = 45') -and
-                   ($csprojTxt -match '<Version>5\.10\.5</Version>') -and
-                   ($locCsTxt -match 'v5\.10\.5') -and ($locCsTxt -notmatch '14 \u9879\u63a8\u8350\u9632\u62a4') -and ($locCsTxt -notmatch 'all 14 recommended') -and
+                   ($csprojTxt -match '<Version>5\.10\.6</Version>') -and
+                   ($locCsTxt -match 'v5\.10\.6') -and ($locCsTxt -notmatch '14 \u9879\u63a8\u8350\u9632\u62a4') -and ($locCsTxt -notmatch 'all 14 recommended') -and
                    ($mwTxt -match 'else if \(code == 2\)') -and ($mwTxt -match 'else if \(code == 7\)') -and
                    (Test-Path -LiteralPath $relNotePath)
-    Assert-True $docsAligned 'R12d: README.md/README_EN.md document all 4 verify-leak-test exit codes; docs, version 5.10.5, GUI handlers, 45-min rollback, and BAT ownership guard are aligned' `
+    Assert-True $docsAligned 'R12d: README.md/README_EN.md document all 4 verify-leak-test exit codes; docs, version 5.10.6, GUI handlers, 45-min rollback, and BAT ownership guard are aligned' `
         ('zhExit=' + $docsZhExit + ' enExit=' + $docsEnExit + ' batOwnership=' + $batOwnershipOk)
 
     # ==================================================================
@@ -538,7 +538,7 @@ try {
     Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyServer' -Value '127.0.0.1:10808' -Type String
     Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyOverride' -Value 'partial-write.local' -Type String
     $r14bState = [pscustomobject]@{
-        Version   = '5.10.5'
+        Version   = '5.10.6'
         UpdatedAt = (Get-Date).ToString('o')
         Users     = @(
             [pscustomobject]@{
@@ -688,11 +688,21 @@ try {
     $planR18cLegacy = Resolve-GuardAdapterRestorePlan -BackupEntries $backupAdaptersR18c -CurrentAdapters $liveR18c
     $um18c = if ($planR18cUnreadable.UserModifiedDnsCount -gt 0) { $planR18cUnreadable.UserModifiedDns[0] } else { $null }
     Assert-True (($planR18cUnreadable.ToRestore.Count -eq 1) -and $planR18cUnreadable.ToRestore[0].SkipDnsUserModified -and
+                 ($planR18cUnreadable.ToRestore[0].UserModifiedClassification -eq 'DnsUnreadable') -and
                  (@($planR18cUnreadable.ToRestore[0].LastWrittenDns) -contains '223.5.5.5') -and
                  ($planR18cUnreadable.UserModifiedDnsCount -eq 1) -and ($null -ne $um18c) -and ($um18c.Classification -eq 'DnsUnreadable') -and
                  ($planR18cLegacy.ToRestore.Count -eq 1) -and (-not $planR18cLegacy.ToRestore[0].SkipDnsUserModified)) `
         'R18c: unreadable owned-adapter DNS is preserved as DnsUnreadable while legacy installs still restore' `
         ('unreadable=' + $planR18cUnreadable.ToRestore[0].SkipDnsUserModified + ' cls=' + $(if ($um18c) { $um18c.Classification } else { 'none' }) + ' legacy=' + $planR18cLegacy.ToRestore[0].SkipDnsUserModified)
+
+    # R18d: 09-rollback.ps1 emits PENDING_ACTION: prefix for preserved/unreadable DNS so GUI surfaces warning
+    $src09R18d = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\09-rollback.ps1'), [System.Text.Encoding]::UTF8)
+    $r18dOk = ($src09R18d -match 'UserModifiedClassification') -and
+              ($src09R18d -match 'DnsUnreadable') -and
+              ($src09R18d -match 'Log \(''PENDING_ACTION: '' \+ \$pendingEntry\)')
+    Assert-True $r18dOk `
+        'R18d: 09-rollback.ps1 emits PENDING_ACTION: prefix and distinguishes DnsUnreadable vs OwnedUserModified' `
+        ('sourceOk=' + $r18dOk)
 
     # ==================================================================
     # R19: USB adapter reconnect replay rewrites remaining pending items
@@ -798,6 +808,32 @@ try {
                  ($script:r19eV6.Count -eq 1) -and $script:r19eV6[0].Enable) `
         'R19e: repeated uninstall retains offline USB pending records, and replay preserves a user-modified DNS while restoring IPv6' `
         ('pending=' + $mergeR19e.TotalPendingCount + ' carried=' + $mergeR19e.CarriedOverCount + ' dnsCalls=' + $script:r19eDns.Count + ' userModified=' + $repR19e.UserModifiedDnsCount)
+
+    # R19f: USB reconnect replay with temporarily unreadable DNS retains pending item for retry, then restores once readable
+    $r19fBackup = Join-Path $tmpRoot 'r19f\backup'
+    New-Item -ItemType Directory -Path $r19fBackup -Force | Out-Null
+    $guidF = '{f1f1f1f1-bbbb-bbbb-bbbb-bbbbbbbbbbbb}'
+    [void](Write-GuardPendingAdapterRestore -BackupDir $r19fBackup -PendingItems @(
+        [pscustomobject]@{ OriginalName = 'USB-F'; InterfaceGuid = $guidF; Description = 'ASIX USB'; WasStatic = $false; Ipv4Servers = @(); Ipv6Binding = $true }
+    ))
+    [void](Save-GuardAdapterOwnershipLedger -BackupDir $r19fBackup -BatchId 'batch-r19f' -Entries @(
+        @{ InterfaceGuid = $guidF; OriginalName = 'USB-F'; Description = 'ASIX USB'; OriginalWasStatic = $false; OriginalIpv4Servers = @(); LastWrittenDns = @('223.5.5.5') }
+    ))
+    $script:r19fDns = New-Object System.Collections.Generic.List[object]
+    $liveF = @([pscustomobject]@{ Name = 'USB-F-Now'; InterfaceGuid = $guidF; Status = 'Up' })
+    $repF1 = Invoke-GuardPendingAdapterReplay -BackupDir $r19fBackup -CurrentAdapters $liveF `
+        -ApplyDnsHook { param($Alias, $WasStatic, $Servers) $script:r19fDns.Add($Alias) } `
+        -ApplyIpv6Hook { param($Alias, $Enable) } `
+        -CurrentDnsMap @{}
+    $repF2 = Invoke-GuardPendingAdapterReplay -BackupDir $r19fBackup -CurrentAdapters $liveF `
+        -ApplyDnsHook { param($Alias, $WasStatic, $Servers) $script:r19fDns.Add($Alias) } `
+        -ApplyIpv6Hook { param($Alias, $Enable) } `
+        -CurrentDnsMap @{ $guidF = @('223.5.5.5') }
+    $r19fPendStillExists = Test-Path -LiteralPath (Join-Path $r19fBackup 'pending-adapter-restore.json')
+    Assert-True (($repF1.RestoredCount -eq 0) -and ($repF1.RemainingCount -eq 1) -and ($repF1.UserModifiedDnsCount -eq 1) -and ($repF1.UserModifiedDns[0].Classification -eq 'DnsUnreadable') -and
+                 ($repF2.RestoredCount -eq 1) -and ($repF2.RemainingCount -eq 0) -and ($script:r19fDns.Count -eq 1) -and (-not $r19fPendStillExists)) `
+        'R19f: USB replay retains DnsUnreadable item for retry and restores+clears once DNS becomes readable' `
+        ('f1Rem=' + $repF1.RemainingCount + ' f1Rest=' + $repF1.RestoredCount + ' f2Rest=' + $repF2.RestoredCount + ' f2Rem=' + $repF2.RemainingCount + ' dnsCalls=' + $script:r19fDns.Count)
 
     # ==================================================================
     # R20: v5.10.1 legacy UTF-8 BOM baseline upgrade & uninstall compatibility
