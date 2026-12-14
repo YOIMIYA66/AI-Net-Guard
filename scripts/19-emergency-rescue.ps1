@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.3 - three-tier offline emergency network rescue tool.
+    AI-Net-Guard v5.10.4 - three-tier offline emergency network rescue tool.
 
 .DESCRIPTION
     Replaces destructive one-shot reset with three explicit recovery tiers:
@@ -76,7 +76,7 @@ foreach ($cand in @((Join-Path $PSScriptRoot 'lib-guard-common.ps1'), (Join-Path
 }
 if ($libCommon) { . $libCommon }
 
-Write-RescueLog ('=== AI-Net-Guard v5.10.3 Emergency Rescue (Mode=' + $Mode + ', Root=' + $Root + ') ===') 'Cyan'
+Write-RescueLog ('=== AI-Net-Guard v5.10.4 Emergency Rescue (Mode=' + $Mode + ', Root=' + $Root + ') ===') 'Cyan'
 
 # ------------------------------------------------------------------ Mode 2: Full Uninstall
 if ($Mode -eq 'Uninstall') {
@@ -273,10 +273,18 @@ if ($Mode -eq 'Quick') {
                 if (Test-Path -LiteralPath $hpFile) {
                     try { $hpEntries = @(Get-Content -LiteralPath $hpFile -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { }
                 }
-                $plan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsObj.Dns) -CurrentAdapters $curAdapters -HotplugEntries $hpEntries
+                $curDnsMap = @{}
+                foreach ($a in $curAdapters) {
+                    if (-not $a.InterfaceGuid) { continue }
+                    try {
+                        $curDnsMap[[string]$a.InterfaceGuid] = @((Get-DnsClientServerAddress -InterfaceAlias $a.Name -AddressFamily IPv4 -ErrorAction Stop).ServerAddresses)
+                    }
+                    catch { }
+                }
+                $plan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsObj.Dns) -CurrentAdapters $curAdapters -HotplugEntries $hpEntries -BackupDir $BackupDir -CurrentDnsMap $curDnsMap
                 foreach ($item in $plan.ToRestore) {
                     try {
-                        if ($item.Source -in @('Baseline', 'BaselineLegacy')) {
+                        if (($item.Source -in @('Baseline', 'BaselineLegacy')) -and (-not $item.SkipDnsUserModified)) {
                             if ($item.WasStatic -and @($item.Ipv4Servers).Count -gt 0) {
                                 Set-DnsClientServerAddress -InterfaceAlias $item.CurrentAlias -ServerAddresses @($item.Ipv4Servers) -ErrorAction Stop
                             }
@@ -291,13 +299,16 @@ if ($Mode -eq 'Quick') {
                     }
                     catch { $errs += ($item.CurrentAlias + ': ' + $_.Exception.Message) }
                 }
+                foreach ($um in @($plan.UserModifiedDns)) {
+                    Write-RescueLog ('PENDING_ACTION: adapter "' + $um.CurrentAlias + '" DNS left untouched (OwnedUserModified): ' + $um.Reason) 'Yellow'
+                }
                 if ($plan.DisconnectedCount -gt 0) {
                     [void](Write-GuardPendingAdapterRestore -BackupDir $BackupDir -PendingItems $plan.DisconnectedPending -DnsBackupPath $bState.DnsPath)
                 }
                 if ($errs.Count -gt 0) { throw ($errs -join '; ') }
                 return [pscustomobject]@{
                     Status = 'OK'
-                    Detail = ('restored=' + $plan.RestoredCount + ', disconnected_pending=' + $plan.DisconnectedCount + ', needs_confirmation=' + $plan.ConfirmationCount)
+                    Detail = ('restored=' + $plan.RestoredCount + ', disconnected_pending=' + $plan.DisconnectedCount + ', needs_confirmation=' + $plan.ConfirmationCount + ', user_modified_preserved=' + $plan.UserModifiedDnsCount)
                 }
             }
             else {
