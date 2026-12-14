@@ -1,4 +1,4 @@
-# AI-Net-Guard v5.10.8 recovery reliability acceptance suite (R01-R16, R18-R21).
+# AI-Net-Guard v5.10.9 recovery reliability acceptance suite (R01-R16, R18-R21).
 # Pure ASCII script. Runs without Administrator privileges in isolated temp/HKCU sandboxes.
 # Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
@@ -28,7 +28,7 @@ function Assert-True {
     }
 }
 
-Write-Host '=== AI-Net-Guard v5.10.8 Recovery Reliability Acceptance Suite (R01-R16, R18-R21) ===' -ForegroundColor Cyan
+Write-Host '=== AI-Net-Guard v5.10.9 Recovery Reliability Acceptance Suite (R01-R16, R18-R21) ===' -ForegroundColor Cyan
 
 $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('ai-guard-rel-' + $PID + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8)))
 $sbRegRoot = 'HKCU:\Software\AI-Net-Guard-ProxyTest-' + $PID + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -407,8 +407,8 @@ try {
         -InstallTasksHook { throw 'InstallTasksHook must not be called when ZeroResidentMonitor=false' } `
         -CancelRollbackHook { } -VerifyRollbackRemovedHook { return $true }
     $r10CommittedRaw = if (Test-Path -LiteralPath (Join-Path $r10Root 'logs\committed.txt')) { [System.IO.File]::ReadAllText((Join-Path $r10Root 'logs\committed.txt'), [System.Text.Encoding]::UTF8) } else { '' }
-    Assert-True ($r10Res.Success -and $r10Res.ExitCode -eq 0 -and (-not $r10Res.TasksRequired) -and $r10Res.TasksStatus -eq 'SkippedByPolicy' -and $r10Res.RollbackCancelled -and ($r10CommittedRaw -match 'version: 5\.10\.8')) `
-        'R10: ZeroResidentMonitor=false skips task install cleanly, cancels rollback, and writes v5.10.8 committed.txt'
+    Assert-True ($r10Res.Success -and $r10Res.ExitCode -eq 0 -and (-not $r10Res.TasksRequired) -and $r10Res.TasksStatus -eq 'SkippedByPolicy' -and $r10Res.RollbackCancelled -and ($r10CommittedRaw -match 'version: 5\.10\.9')) `
+        'R10: ZeroResidentMonitor=false skips task install cleanly, cancels rollback, and writes v5.10.9 committed.txt'
 
     # ==================================================================
     # R11: Domestic reachable, proxy egress unverified -> BasicConnectivity=Pass, ProxyEgress=Unconfirmed
@@ -431,8 +431,8 @@ try {
     # R12: Single-source policy-schema.json, docs, versions, exit codes 0-3, rollback timer parity
     # ==================================================================
     $schema = Get-GuardPolicySchema -Root $repoRoot
-    Assert-True ($null -ne $schema -and $schema.Version -eq '5.10.8' -and $schema.Policies.Count -eq 17 -and $schema.RollbackMinutesDefault -eq 45) `
-        'R12a: scripts\policy-schema.json defines Version=5.10.8, 17 policies, and RollbackMinutesDefault=45'
+    Assert-True ($null -ne $schema -and $schema.Version -eq '5.10.9' -and $schema.Policies.Count -eq 17 -and $schema.RollbackMinutesDefault -eq 45) `
+        'R12a: scripts\policy-schema.json defines Version=5.10.9, 17 policies, and RollbackMinutesDefault=45'
 
     $defEnabled = @($schema.Policies | Where-Object { [bool]$_.Default }).Count
     Assert-True ($defEnabled -eq 16) 'R12b: policy-schema.json has 16 default-enabled policies (StrictNrptDoh OFF)'
@@ -444,7 +444,7 @@ try {
     $commit08 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts\08-commit.ps1'), [System.Text.Encoding]::UTF8)
     $csprojTxt = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\AI-Net-Guard.Gui.csproj'), [System.Text.Encoding]::UTF8)
     $locCsTxt = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'gui\Services\LocalizationService.cs'), [System.Text.Encoding]::UTF8)
-    $relNotePath = Join-Path $repoRoot 'docs\releases\v5.10.8.md'
+    $relNotePath = Join-Path $repoRoot 'docs\releases\v5.10.9.md'
 
     $missingSchemaKeys = @()
     foreach ($p in $schema.Policies) {
@@ -467,11 +467,11 @@ try {
                    ($readmeZh -notmatch '\u4e0d\u4f9d\u8d56 PowerShell') -and ($readmeEn -notmatch 'without PowerShell') -and
                    ($commit08 -notmatch 'version: 5\.4') -and ($commit08 -notmatch 'Configuration v5\.4') -and
                    ($ap14Txt -match '\[int\]\$RollbackMinutes = 45') -and
-                   ($csprojTxt -match '<Version>5\.10\.8</Version>') -and
-                   ($locCsTxt -match 'v5\.10\.8') -and ($locCsTxt -notmatch '14 \u9879\u63a8\u8350\u9632\u62a4') -and ($locCsTxt -notmatch 'all 14 recommended') -and
+                   ($csprojTxt -match '<Version>5\.10\.9</Version>') -and
+                   ($locCsTxt -match 'v5\.10\.9') -and ($locCsTxt -notmatch '14 \u9879\u63a8\u8350\u9632\u62a4') -and ($locCsTxt -notmatch 'all 14 recommended') -and
                    ($mwTxt -match 'else if \(code == 2\)') -and ($mwTxt -match 'else if \(code == 7\)') -and
                    (Test-Path -LiteralPath $relNotePath)
-    Assert-True $docsAligned 'R12d: README.md/README_EN.md document all 4 verify-leak-test exit codes; docs, version 5.10.8, GUI handlers, 45-min rollback, and BAT ownership guard are aligned' `
+    Assert-True $docsAligned 'R12d: README.md/README_EN.md document all 4 verify-leak-test exit codes; docs, version 5.10.9, GUI handlers, 45-min rollback, and BAT ownership guard are aligned' `
         ('zhExit=' + $docsZhExit + ' enExit=' + $docsEnExit + ' batOwnership=' + $batOwnershipOk)
 
     # ==================================================================
@@ -557,7 +557,7 @@ try {
     Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyServer' -Value '127.0.0.1:10808' -Type String
     Set-ItemProperty -LiteralPath $regR14B -Name 'ProxyOverride' -Value 'partial-write.local' -Type String
     $r14bState = [pscustomobject]@{
-        Version   = '5.10.8'
+        Version   = '5.10.9'
         UpdatedAt = (Get-Date).ToString('o')
         Users     = @(
             [pscustomobject]@{

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.8 - step 1: DNS, IPv6/IPv4-precedence, SMHNR, and NTP hardening.
+    AI-Net-Guard v5.10.9 - step 1: DNS, IPv6/IPv4-precedence, SMHNR, and NTP hardening.
 
 .DESCRIPTION
     Prepares Windows networking for the v5.1 static guard:
@@ -246,7 +246,7 @@ $browserPolicyBackup = New-GuardBrowserPolicyBackupEntries -Root $Root
 $chromePrivacyBackup = New-GuardChromePrivacyBackupEntries -Root $Root
 
 $backup = [pscustomobject]@{
-    Version                    = '5.10.8'
+    Version                    = '5.10.9'
     BatchId                    = $batchIdForDns
     SchemaVersion              = Get-GuardBrowserPolicySchemaVersion
     Created                    = (Get-Date).ToString('o')

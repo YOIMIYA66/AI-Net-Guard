@@ -1,8 +1,8 @@
-# AI-Net-Guard v5.10.8 - shared recovery, baseline integrity, adapter GUID matching,
+# AI-Net-Guard v5.10.9 - shared recovery, baseline integrity, adapter GUID matching,
 # scoped system proxy management, commit orchestration, and rescue engine helpers.
 # Pure ASCII script. Compatible with Windows PowerShell 5.1 and PowerShell 7.x.
 
-$script:GuardRecoveryVersion = '5.10.8'
+$script:GuardRecoveryVersion = '5.10.9'
 $script:GuardBaselineSchemaVersion = 2
 
 function Write-GuardUtf8NoBomAtomic {
