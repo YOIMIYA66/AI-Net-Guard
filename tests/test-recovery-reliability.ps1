@@ -789,16 +789,38 @@ try {
     $r18gApplyOk = ($src14R18f -match 'Write-Warn \(''PARTIAL_NOTICE: pending_restore_read_failed - '' \+ \$syncPend\.ErrorMessage\)') -and
                    ($src14R18f -match '\$syncPend\.PSObject\.Properties\[''ReadFailed''\] -and \$syncPend\.ReadFailed') -and
                    ($src14R18f -match 'elseif \(\$syncPend\.RetainedCount -gt 0\)')
-    $r18gGuiOk = ($srcGuiR18g -match 'SKIPPED DNS write on') -and
+    $r18gGuiOk = ($srcGuiR18g -match 'InspectApplyOutputLine') -and
+                 ($srcGuiR18g -match 'SKIPPED DNS write on') -and
                  ($srcGuiR18g -match 'SKIPPED Strict DoH DNS write on') -and
                  ($srcGuiR18g -match 'PARTIAL_NOTICE: dns_backup_incomplete') -and
                  ($srcGuiR18g -match 'PARTIAL_NOTICE: pending_restore_read_failed') -and
                  ($srcGuiR18g -match 'incompleteBackupDnsSkip[\s\S]{0,300}StatusTone\.Warning') -and
-                 ($srcGuiR18g -match 'pendingRestoreReadFailed[\s\S]{0,300}StatusTone\.Warning')
-    $r18gOk = $r18gApplyOk -and $r18gGuiOk
+                 ($srcGuiR18g -match 'pendingRestoreReadFailed[\s\S]{0,300}StatusTone\.Warning') -and
+                 ($srcGuiR18g -match 'ResolveApplyExitZeroOutcome') -and
+                 ($srcGuiR18g -match 'GetBusyDismissHoldMs') -and
+                 ($srcGuiR18g -match '_busyCompletedTone') -and
+                 ($srcGuiR18g -match 'incompleteBackupDnsSkip && pendingRestoreReadFailed') -and
+                 ($srcGuiR18g -match 'ResolveApplyExitZeroOutcome\(incompleteBackupDnsSkip, pendingRestoreReadFailed') -and
+                 ($srcGuiR18g -match 'GetBusyDismissHoldMs\(afterModal, _busyCompletedTone')
+    $r18gBackup = Join-Path $tmpRoot 'r18g\backup'
+    New-Item -ItemType Directory -Path $r18gBackup -Force | Out-Null
+    $r18gPendingPath = Join-Path $r18gBackup 'pending-adapter-restore.json'
+    $r18gCorruptRaw = '{corrupt-pending-r18g'
+    [System.IO.File]::WriteAllText($r18gPendingPath, $r18gCorruptRaw, (New-Object System.Text.UTF8Encoding($false)))
+    $r18gSync = Sync-GuardPendingAdapterRestoreOnDeploy -BackupDir $r18gBackup -ManagedAdapters @()
+    $r18gAfterRaw = if (Test-Path -LiteralPath $r18gPendingPath) { [System.IO.File]::ReadAllText($r18gPendingPath, [System.Text.Encoding]::UTF8) } else { '<DELETED>' }
+    $r18gNoticePrefix = 'PARTIAL_NOTICE: pending_restore_read_failed'
+    $r18gNotice = $r18gNoticePrefix + ' - ' + [string]$r18gSync.ErrorMessage
+    $r18gRuntimeOk = ($r18gSync.ReadFailed -eq $true) -and
+                     (-not [string]::IsNullOrWhiteSpace([string]$r18gSync.ErrorMessage)) -and
+                     ($r18gAfterRaw -eq $r18gCorruptRaw) -and
+                     ($r18gNotice.StartsWith($r18gNoticePrefix + ' - ')) -and
+                     ($srcGuiR18g -match ('"' + [regex]::Escape($r18gNoticePrefix) + '"')) -and
+                     ($src14R18f -match [regex]::Escape($r18gNoticePrefix))
+    $r18gOk = $r18gApplyOk -and $r18gGuiOk -and $r18gRuntimeOk
     Assert-True $r18gOk `
-        'R18g: 14-apply-policy.ps1 warns on pending restore read failure and GUI surfaces StatusTone.Warning on exit=0 partial apply' `
-        ('applyOk=' + $r18gApplyOk + ' guiOk=' + $r18gGuiOk)
+        'R18g: pending restore read failure preserves corrupt file and warns via PARTIAL_NOTICE, and GUI surfaces combined StatusTone.Warning on exit=0 partial apply' `
+        ('applyOk=' + $r18gApplyOk + ' guiOk=' + $r18gGuiOk + ' runtimeOk=' + $r18gRuntimeOk + ' readFailed=' + $r18gSync.ReadFailed + ' kept=' + ($r18gAfterRaw -eq $r18gCorruptRaw))
 
     # ==================================================================
     # R19: USB adapter reconnect replay rewrites remaining pending items

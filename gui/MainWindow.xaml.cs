@@ -45,6 +45,7 @@ namespace AiNetGuard.Gui
         private string _busyStageLabel = "";
         private string _lastBusyClock = "";
         private int? _busyProgressPercent;
+        private StatusTone _busyCompletedTone = StatusTone.Neutral;
 
         private LiveSystemSnapshot _snapshot;
         private GuardPolicy _appliedPolicy;
@@ -1025,6 +1026,80 @@ namespace AiNetGuard.Gui
             Accent
         }
 
+        private sealed class ApplyExitZeroOutcome
+        {
+            public StatusTone Tone { get; set; }
+            public string BannerLabel { get; set; }
+            public string LogSummary { get; set; }
+        }
+
+        private static void InspectApplyOutputLine(string line, ref bool incompleteBackupDnsSkip, ref bool pendingRestoreReadFailed)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+            if (line.Contains("SKIPPED DNS write on") ||
+                line.Contains("SKIPPED Strict DoH DNS write on") ||
+                line.Contains("PARTIAL_NOTICE: dns_backup_incomplete"))
+            {
+                incompleteBackupDnsSkip = true;
+            }
+            if (line.Contains("PARTIAL_NOTICE: pending_restore_read_failed"))
+            {
+                pendingRestoreReadFailed = true;
+            }
+        }
+
+        private static ApplyExitZeroOutcome ResolveApplyExitZeroOutcome(bool incompleteBackupDnsSkip, bool pendingRestoreReadFailed, bool english, string elapsed)
+        {
+            string stamp = DateTime.Now.ToString("HH:mm:ss");
+            if (incompleteBackupDnsSkip && pendingRestoreReadFailed)
+            {
+                return new ApplyExitZeroOutcome
+                {
+                    Tone = StatusTone.Warning,
+                    BannerLabel = english
+                        ? "Policy applied, but some adapters kept existing DNS due to incomplete original backup, and pending-adapter-restore.json could not be read. Check the log."
+                        : "配置已应用，部分网卡因原始备份不完整而保留现有 DNS，且 pending-adapter-restore.json 读取失败，请查看日志。",
+                    LogSummary = english
+                        ? $"========== [{stamp}] Policy applied with partial warnings (exit=0, elapsed {elapsed}): some adapters kept existing DNS due to incomplete original backup, and pending-adapter-restore.json could not be read. Check the log =========="
+                        : $"========== [{stamp}] 配置已应用但存在部分告警 (exit=0, 耗时 {elapsed})：部分网卡因原始备份不完整而保留现有 DNS，且 pending-adapter-restore.json 读取失败，请查看日志 =========="
+                };
+            }
+            if (incompleteBackupDnsSkip)
+            {
+                return new ApplyExitZeroOutcome
+                {
+                    Tone = StatusTone.Warning,
+                    BannerLabel = english
+                        ? "Policy applied, but some adapters kept existing DNS due to incomplete original backup. Check the log."
+                        : "配置已应用，部分网卡因原始备份不完整而保留现有 DNS，请查看日志。",
+                    LogSummary = english
+                        ? $"========== [{stamp}] Policy applied with partial warnings (exit=0, elapsed {elapsed}): some adapters kept existing DNS due to incomplete original backup. Check the log =========="
+                        : $"========== [{stamp}] 配置已应用但存在部分告警 (exit=0, 耗时 {elapsed})：部分网卡因原始备份不完整而保留现有 DNS，请查看日志 =========="
+                };
+            }
+            if (pendingRestoreReadFailed)
+            {
+                return new ApplyExitZeroOutcome
+                {
+                    Tone = StatusTone.Warning,
+                    BannerLabel = english
+                        ? "Policy applied, but pending-adapter-restore.json could not be read. Inspect pending-adapter-restore.json in the log."
+                        : "配置已应用，但 pending-adapter-restore.json 读取失败。请查看日志并检查 pending-adapter-restore.json。",
+                    LogSummary = english
+                        ? $"========== [{stamp}] Policy applied with partial warnings (exit=0, elapsed {elapsed}): pending-adapter-restore.json could not be read. Inspect pending-adapter-restore.json in the log =========="
+                        : $"========== [{stamp}] 配置已应用但存在部分告警 (exit=0, 耗时 {elapsed})：pending-adapter-restore.json 读取失败，请查看日志 =========="
+                };
+            }
+            return new ApplyExitZeroOutcome
+            {
+                Tone = StatusTone.Success,
+                BannerLabel = english ? "Guard policy applied successfully" : "防护配置已成功应用并写入系统内核",
+                LogSummary = english
+                    ? $"========== [{stamp}] Policy applied successfully (exit=0, elapsed {elapsed}) =========="
+                    : $"========== [{stamp}] 配置应用成功 (exit=0, 耗时 {elapsed}) =========="
+            };
+        }
+
         private void SetFooterStatusPill(string shortText, string tooltip, StatusTone tone)
         {
             if (FooterHintText == null || FooterStatusBorder == null || FooterStatusDot == null) return;
@@ -1174,6 +1249,7 @@ namespace AiNetGuard.Gui
 
             if (busy)
             {
+                _busyCompletedTone = StatusTone.Neutral;
                 _busyOpKind = opKind;
                 _busyFinished = false;
                 _lastBusyClock = "";
@@ -1237,6 +1313,7 @@ namespace AiNetGuard.Gui
             {
                 _busyElapsedTimer?.Stop();
                 _busyStopwatch?.Stop();
+                _busyCompletedTone = StatusTone.Neutral;
                 _busyOpKind = BusyOperationKind.None;
                 _busyFinished = false;
                 _busyStageLabel = "";
@@ -1260,13 +1337,19 @@ namespace AiNetGuard.Gui
             }
         }
 
+        private static int GetBusyDismissHoldMs(bool afterModal, StatusTone completedTone, bool isSmokeTest)
+        {
+            if (isSmokeTest) return 40;
+            if (afterModal) return 380;
+            if (completedTone == StatusTone.Warning || completedTone == StatusTone.Danger) return 3200;
+            return 750;
+        }
+
         private async Task DismissBusyProgressAsync(bool afterModal = false)
         {
             if (!_isBusy || BusyProgressPanel == null || BusyProgressPanel.Visibility != Visibility.Visible) return;
 
-            int holdMs = !string.IsNullOrEmpty(_smokeTestOutDir)
-                ? 40
-                : (afterModal ? 380 : 750);
+            int holdMs = GetBusyDismissHoldMs(afterModal, _busyCompletedTone, !string.IsNullOrEmpty(_smokeTestOutDir));
             if (holdMs > 0)
             {
                 await Task.Delay(holdMs);
@@ -1296,6 +1379,7 @@ namespace AiNetGuard.Gui
         private void CompleteBusyTask(StatusTone tone, string finishedLabel)
         {
             if (!_isBusy) return;
+            _busyCompletedTone = tone;
             _busyFinished = true;
             _busyElapsedTimer?.Stop();
             _busyStopwatch?.Stop();
@@ -1732,17 +1816,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 Action<string> applyOnLine = line =>
                 {
                     AppendLog(line);
-                    if (string.IsNullOrEmpty(line)) return;
-                    if (line.Contains("SKIPPED DNS write on") ||
-                        line.Contains("SKIPPED Strict DoH DNS write on") ||
-                        line.Contains("PARTIAL_NOTICE: dns_backup_incomplete"))
-                    {
-                        incompleteBackupDnsSkip = true;
-                    }
-                    if (line.Contains("PARTIAL_NOTICE: pending_restore_read_failed"))
-                    {
-                        pendingRestoreReadFailed = true;
-                    }
+                    InspectApplyOutputLine(line, ref incompleteBackupDnsSkip, ref pendingRestoreReadFailed);
                 };
 
                 int code = await PayloadAndRunnerService.RunPowerShellScriptAsync(applyScript, args, applyOnLine);
@@ -1751,28 +1825,10 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 if (code == 0)
                 {
                     string elapsed = FormatElapsedClock(_busyStopwatch?.Elapsed ?? TimeSpan.Zero);
-                    if (incompleteBackupDnsSkip)
-                    {
-                        CompleteBusyTask(StatusTone.Warning, LocalizationService.IsEnglish
-                            ? "Policy applied, but some adapters kept existing DNS due to incomplete original backup. Check the log."
-                            : "配置已应用，部分网卡因原始备份不完整而保留现有 DNS，请查看日志。");
-                        AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 配置已应用但存在部分告警 (exit=0, 耗时 {elapsed})：部分网卡因原始备份不完整而保留现有 DNS，请查看日志 ==========");
-                        await DismissBusyProgressAsync(afterModal: false);
-                    }
-                    else if (pendingRestoreReadFailed)
-                    {
-                        CompleteBusyTask(StatusTone.Warning, LocalizationService.IsEnglish
-                            ? "Policy applied, but pending-adapter-restore.json could not be read. Inspect pending-adapter-restore.json in the log."
-                            : "配置已应用，但 pending-adapter-restore.json 读取失败。请查看日志并检查 pending-adapter-restore.json。");
-                        AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 配置已应用但存在部分告警 (exit=0, 耗时 {elapsed})：pending-adapter-restore.json 读取失败，请查看日志 ==========");
-                        await DismissBusyProgressAsync(afterModal: false);
-                    }
-                    else
-                    {
-                        CompleteBusyTask(StatusTone.Success, LocalizationService.IsEnglish ? "Guard policy applied successfully" : "防护配置已成功应用并写入系统内核");
-                        AppendLog($"========== [{DateTime.Now:HH:mm:ss}] 配置应用成功 (exit=0, 耗时 {elapsed}) ==========");
-                        await DismissBusyProgressAsync(afterModal: false);
-                    }
+                    ApplyExitZeroOutcome outcome = ResolveApplyExitZeroOutcome(incompleteBackupDnsSkip, pendingRestoreReadFailed, LocalizationService.IsEnglish, elapsed);
+                    CompleteBusyTask(outcome.Tone, outcome.BannerLabel);
+                    AppendLog(outcome.LogSummary);
+                    await DismissBusyProgressAsync(afterModal: false);
                 }
                 else
                 {
@@ -2578,6 +2634,61 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     report.Add($"[PASS] Rendered high-DPI WPF screenshot: {pngPath} ({pxW}x{pxH})");
                 }
 
+                // 4a. Verify exit=0 partial-apply warning resolution and warning/danger hold timing at runtime
+                bool incomplete = false;
+                bool pendingReadFailed = false;
+                InspectApplyOutputLine("routine apply line", ref incomplete, ref pendingReadFailed);
+                ApplyExitZeroOutcome cleanOutcome = ResolveApplyExitZeroOutcome(incomplete, pendingReadFailed, true, "00:00");
+                if (incomplete || pendingReadFailed || cleanOutcome.Tone != StatusTone.Success ||
+                    string.IsNullOrEmpty(cleanOutcome.BannerLabel) || string.IsNullOrEmpty(cleanOutcome.LogSummary))
+                    throw new InvalidOperationException("Clean exit=0 apply outcome did not resolve to Success");
+
+                incomplete = false;
+                pendingReadFailed = false;
+                InspectApplyOutputLine("    SKIPPED DNS write on \"Ethernet\": original DNS backup is incomplete", ref incomplete, ref pendingReadFailed);
+                ApplyExitZeroOutcome dnsSkipOutcome = ResolveApplyExitZeroOutcome(incomplete, pendingReadFailed, true, "00:00");
+                if (!incomplete || pendingReadFailed || dnsSkipOutcome.Tone != StatusTone.Warning)
+                    throw new InvalidOperationException("SKIPPED DNS write on exit=0 apply outcome did not resolve to Warning");
+
+                incomplete = false;
+                pendingReadFailed = false;
+                InspectApplyOutputLine("    SKIPPED Strict DoH DNS write on \"Ethernet\": original DNS backup is incomplete", ref incomplete, ref pendingReadFailed);
+                ApplyExitZeroOutcome strictSkipOutcome = ResolveApplyExitZeroOutcome(incomplete, pendingReadFailed, true, "00:00");
+                if (!incomplete || pendingReadFailed || strictSkipOutcome.Tone != StatusTone.Warning)
+                    throw new InvalidOperationException("SKIPPED Strict DoH DNS write on exit=0 apply outcome did not resolve to Warning");
+
+                incomplete = false;
+                pendingReadFailed = false;
+                InspectApplyOutputLine("PARTIAL_NOTICE: pending_restore_read_failed - corrupt pending-adapter-restore.json", ref incomplete, ref pendingReadFailed);
+                ApplyExitZeroOutcome pendingFailOutcome = ResolveApplyExitZeroOutcome(incomplete, pendingReadFailed, true, "00:00");
+                if (incomplete || !pendingReadFailed || pendingFailOutcome.Tone != StatusTone.Warning)
+                    throw new InvalidOperationException("pending_restore_read_failed exit=0 apply outcome did not resolve to Warning");
+
+                incomplete = false;
+                pendingReadFailed = false;
+                InspectApplyOutputLine("    SKIPPED DNS write on \"Ethernet\": original DNS backup is incomplete", ref incomplete, ref pendingReadFailed);
+                InspectApplyOutputLine("PARTIAL_NOTICE: pending_restore_read_failed - corrupt pending-adapter-restore.json", ref incomplete, ref pendingReadFailed);
+                if (!incomplete || !pendingReadFailed)
+                    throw new InvalidOperationException("Combined partial-apply output did not set both warning flags");
+                ApplyExitZeroOutcome bothEn = ResolveApplyExitZeroOutcome(incomplete, pendingReadFailed, true, "12:34");
+                ApplyExitZeroOutcome bothZh = ResolveApplyExitZeroOutcome(incomplete, pendingReadFailed, false, "12:34");
+                if (bothEn.Tone != StatusTone.Warning || bothZh.Tone != StatusTone.Warning ||
+                    !bothEn.BannerLabel.Contains("DNS") || !bothEn.BannerLabel.Contains("backup") ||
+                    !bothEn.BannerLabel.Contains("pending-adapter-restore.json") ||
+                    !bothZh.BannerLabel.Contains("DNS") || !bothZh.BannerLabel.Contains("备份") ||
+                    !bothZh.BannerLabel.Contains("pending-adapter-restore.json"))
+                    throw new InvalidOperationException("Combined partial-apply warning labels must mention both DNS backup and pending-adapter-restore.json in EN and ZH");
+
+                if (GetBusyDismissHoldMs(false, StatusTone.Warning, false) < 2500 ||
+                    GetBusyDismissHoldMs(false, StatusTone.Warning, false) != 3200 ||
+                    GetBusyDismissHoldMs(false, StatusTone.Danger, false) < 2500 ||
+                    GetBusyDismissHoldMs(false, StatusTone.Danger, false) != 3200 ||
+                    GetBusyDismissHoldMs(false, StatusTone.Success, false) != 750 ||
+                    GetBusyDismissHoldMs(true, StatusTone.Warning, false) != 380 ||
+                    GetBusyDismissHoldMs(false, StatusTone.Warning, true) != 40)
+                    throw new InvalidOperationException("GetBusyDismissHoldMs warning/danger hold timing mismatch");
+                report.Add("[PASS] Partial-apply warning resolution and warning hold timing verified at runtime");
+
                 // 4b. Verify execution progress bar lifecycle (start -> milestone -> freeze on CompleteBusyTask -> collapse)
                 SetBusy(true, "正在运行全量内核回归体检（含 10 秒实机抓包与 Fail-Closed 演练）...", BusyOperationKind.Regression);
                 UpdateBusyProgressFromLog("--- 5. DNS capture (10 s, dynamic NIC IPs) ---");
@@ -2604,6 +2715,9 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                 CompleteBusyTask(StatusTone.Success, "全链路回归体检完成 (FAIL=0)");
                 if (!_busyFinished || (_busyElapsedTimer != null && _busyElapsedTimer.IsEnabled) || _busyProgressPercent != 100 || BusyProgressBar.IsIndeterminate)
                     throw new InvalidOperationException("CompleteBusyTask failed to freeze timer and snap progress to 100%");
+                CompleteBusyTask(StatusTone.Warning, "Warning tone verification");
+                if (_busyCompletedTone != StatusTone.Warning || BusyProgressBar.Foreground != (Brush)FindResource("WarnBrush"))
+                    throw new InvalidOperationException("CompleteBusyTask failed to apply Warning tone and WarnBrush to BusyProgressBar");
                 await DismissBusyProgressAsync(afterModal: true);
                 SetBusy(false);
                 if (BusyProgressPanel.Visibility != Visibility.Collapsed)
