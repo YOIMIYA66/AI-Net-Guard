@@ -1080,3 +1080,16 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
    - 新增 `Sync-GuardPendingAdapterRestoreOnDeploy` 替换无条件删除 `pending-adapter-restore.json`，仅清理已在线由新部署接管的网卡条目，保留仍离线设备记录（补 `R19d`）。
 4. **收尾细节（`scripts/14-apply-policy.ps1`、`gui/build.ps1`）**：
    - 增量 `LockPhysicalDns`（ON/OFF）改为 `-ErrorAction Stop` 统计真实成功/失败数并上报 `$applyErrors`；更新 `gui/build.ps1` 门禁日志文案去除过时的 `R01-R12` 字样。
+
+---
+
+### 16.34 v5.10.5：维护补丁——重试回滚清理与低频恢复边界加固（2026-12-14）
+
+仅针对 `v5.10.4` 深度静态评审发现的 3 处边界做微型修复：
+
+1. **首次失败后重试清理遗留回滚任务（`scripts/lib-guard-recovery.ps1`、`scripts/14-apply-policy.ps1`）**：
+   - 新增 `Resolve-GuardRetryRollbackVerification`：在增量收尾前检查 `AI-Guard-Test-Rollback` 是否仍武装，若仍武装则重新执行 `Invoke-GuardDeploymentVerify`，通过且完成 `& $txCommitPolicy` 后注销回滚任务，失败则返回 `exit 4` 继续保持保护（补 `R09e`）。
+2. **多次卸载按 GUID 合并保留离线 USB 待恢复记录（`scripts/lib-guard-recovery.ps1`、`09-rollback.ps1`、`19-emergency-rescue.ps1`）**：
+   - 新增 `Merge-GuardPendingAdapterRestore`，仅移除本次已恢复项并保留此前卸载遗留的未插回 USB 网卡，同步修正汇总日志计数。
+3. **当前 DNS 不可读防静默覆盖 + 重放用户改写保护（`scripts/lib-guard-recovery.ps1`、`07-mode.ps1`、`19-emergency-rescue.ps1`）**：
+   - 有归属记录但读取当前 DNS 失败时标记 `DnsUnreadable` 并保留现状输出 `PENDING_ACTION`（无归属记录的旧版升级仍兼容恢复）；`Invoke-GuardPendingAdapterReplay` 复用相同归属比对并在 `07-mode.ps1 -ReplayPendingAdapters` 展示保留提示（补 `R18c`、`R19e`）。

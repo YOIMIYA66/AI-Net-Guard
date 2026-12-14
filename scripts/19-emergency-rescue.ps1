@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.4 - three-tier offline emergency network rescue tool.
+    AI-Net-Guard v5.10.5 - three-tier offline emergency network rescue tool.
 
 .DESCRIPTION
     Replaces destructive one-shot reset with three explicit recovery tiers:
@@ -76,7 +76,7 @@ foreach ($cand in @((Join-Path $PSScriptRoot 'lib-guard-common.ps1'), (Join-Path
 }
 if ($libCommon) { . $libCommon }
 
-Write-RescueLog ('=== AI-Net-Guard v5.10.4 Emergency Rescue (Mode=' + $Mode + ', Root=' + $Root + ') ===') 'Cyan'
+Write-RescueLog ('=== AI-Net-Guard v5.10.5 Emergency Rescue (Mode=' + $Mode + ', Root=' + $Root + ') ===') 'Cyan'
 
 # ------------------------------------------------------------------ Mode 2: Full Uninstall
 if ($Mode -eq 'Uninstall') {
@@ -282,6 +282,7 @@ if ($Mode -eq 'Quick') {
                     catch { }
                 }
                 $plan = Resolve-GuardAdapterRestorePlan -BackupEntries @($dnsObj.Dns) -CurrentAdapters $curAdapters -HotplugEntries $hpEntries -BackupDir $BackupDir -CurrentDnsMap $curDnsMap
+                $restoredItems = New-Object System.Collections.Generic.List[object]
                 foreach ($item in $plan.ToRestore) {
                     try {
                         if (($item.Source -in @('Baseline', 'BaselineLegacy')) -and (-not $item.SkipDnsUserModified)) {
@@ -296,14 +297,16 @@ if ($Mode -eq 'Quick') {
                             if ($item.Ipv6Binding) { Enable-NetAdapterBinding -Name $item.CurrentAlias -ComponentID 'ms_tcpip6' -ErrorAction Stop }
                             else { Disable-NetAdapterBinding -Name $item.CurrentAlias -ComponentID 'ms_tcpip6' -ErrorAction Stop }
                         }
+                        $restoredItems.Add($item)
                     }
                     catch { $errs += ($item.CurrentAlias + ': ' + $_.Exception.Message) }
                 }
                 foreach ($um in @($plan.UserModifiedDns)) {
-                    Write-RescueLog ('PENDING_ACTION: adapter "' + $um.CurrentAlias + '" DNS left untouched (OwnedUserModified): ' + $um.Reason) 'Yellow'
+                    $umCls = if ($um.PSObject.Properties['Classification'] -and $um.Classification) { [string]$um.Classification } else { 'OwnedUserModified' }
+                    Write-RescueLog ('PENDING_ACTION: adapter "' + $um.CurrentAlias + '" DNS left untouched (' + $umCls + '): ' + $um.Reason) 'Yellow'
                 }
-                if ($plan.DisconnectedCount -gt 0) {
-                    [void](Write-GuardPendingAdapterRestore -BackupDir $BackupDir -PendingItems $plan.DisconnectedPending -DnsBackupPath $bState.DnsPath)
+                if ($plan.DisconnectedCount -gt 0 -or $restoredItems.Count -gt 0) {
+                    [void](Merge-GuardPendingAdapterRestore -BackupDir $BackupDir -NewPendingItems $plan.DisconnectedPending -RestoredItems $restoredItems.ToArray() -DnsBackupPath $bState.DnsPath)
                 }
                 if ($errs.Count -gt 0) { throw ($errs -join '; ') }
                 return [pscustomobject]@{
