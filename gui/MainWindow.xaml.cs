@@ -1057,7 +1057,7 @@ namespace AiNetGuard.Gui
                 {
                     Tone = StatusTone.Warning,
                     BannerLabel = english
-                        ? "Policy applied, but some adapters kept existing DNS due to incomplete original backup, and pending-adapter-restore.json could not be read. Check the log."
+                        ? "Policy applied with warnings: DNS backup incomplete & pending-adapter-restore.json unreadable. Check log."
                         : "配置已应用，部分网卡因原始备份不完整而保留现有 DNS，且 pending-adapter-restore.json 读取失败，请查看日志。",
                     LogSummary = english
                         ? $"========== [{stamp}] Policy applied with partial warnings (exit=0, elapsed {elapsed}): some adapters kept existing DNS due to incomplete original backup, and pending-adapter-restore.json could not be read. Check the log =========="
@@ -2679,9 +2679,7 @@ private async void ApplyBtn_Click(object sender, RoutedEventArgs e)
                     !bothZh.BannerLabel.Contains("pending-adapter-restore.json"))
                     throw new InvalidOperationException("Combined partial-apply warning labels must mention both DNS backup and pending-adapter-restore.json in EN and ZH");
 
-                if (GetBusyDismissHoldMs(false, StatusTone.Warning, false) < 2500 ||
-                    GetBusyDismissHoldMs(false, StatusTone.Warning, false) != 3200 ||
-                    GetBusyDismissHoldMs(false, StatusTone.Danger, false) < 2500 ||
+                if (GetBusyDismissHoldMs(false, StatusTone.Warning, false) != 3200 ||
                     GetBusyDismissHoldMs(false, StatusTone.Danger, false) != 3200 ||
                     GetBusyDismissHoldMs(false, StatusTone.Success, false) != 750 ||
                     GetBusyDismissHoldMs(true, StatusTone.Warning, false) != 380 ||

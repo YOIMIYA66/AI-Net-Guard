@@ -342,16 +342,21 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse x:Name="BusyProgressDot" Width="7" Height="7" Fill="{StaticResource AccentBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                            <Grid Grid.Column="0" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Ellipse x:Name="BusyProgressDot" Grid.Column="0" Width="7" Height="7" Fill="{StaticResource AccentBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="BusyProgressStageText"
+                                           Grid.Column="1"
                                            Text="正在执行..."
                                            FontSize="12"
                                            FontWeight="SemiBold"
                                            Foreground="{StaticResource TextPrimaryBrush}"
                                            TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"/>
-                            </StackPanel>
+                            </Grid>
                             <TextBlock x:Name="BusyProgressMetaText"
                                        Grid.Column="1"
                                        Text="0% · 00:00"
