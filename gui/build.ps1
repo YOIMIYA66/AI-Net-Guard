@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    AI-Net-Guard v5.10.9 - build standalone zero-dependency Windows native GUI executable (dist\AI-Net-Guard.exe).
+    AI-Net-Guard v5.10.10 - build standalone zero-dependency Windows native GUI executable (dist\AI-Net-Guard.exe).
 
 .DESCRIPTION
     1. Verifies pure-ASCII encoding & PowerShell AST syntax across all *.ps1 scripts.

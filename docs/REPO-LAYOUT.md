@@ -109,3 +109,4 @@ git tag v5.8.x ─> .github/workflows/release-exe.yml ─> GitHub Release（自�
 | [`docs/releases/v5.10.7.md`](releases/v5.10.7.md) | v5.10.7 冻结前最终维护补丁说明（F01–F06：回滚任务查询失败与不存在区分、损坏待恢复 JSON 保护、DNS 重试不重复写 IPv6、三入口 `DnsUnreadable` 一致性、提示文案对齐与应急卸载待确认反馈） |
 | [`docs/releases/v5.10.8.md`](releases/v5.10.8.md) | v5.10.8 最终冻结维护补丁说明（原始 DNS 备份不完整保护覆盖 01/14/07 与离线重放全路径、待恢复 JSON 三入口统一结构校验、Quick 应急恢复统计精确拆分） |
 | [`docs/releases/v5.10.9.md`](releases/v5.10.9.md) | v5.10.9 最终维护补丁说明（部分应用黄色提示、卸载 DNS 保留原因文案准确化、待恢复读取失败明确警告） |
+| [`docs/releases/v5.10.10.md`](releases/v5.10.10.md) | v5.10.10 最终收尾维护补丁说明（双告警合并与 Grid 防截断、Warning/Danger 停留延长至 3.2s、WPF 与 R18g 运行时校验，正式冻结） |
