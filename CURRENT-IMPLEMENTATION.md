@@ -1131,3 +1131,13 @@ TUN 入站标签是从 `inbounds` 里实际读出（本例 `tun`），不硬编�
 ### 16.38 v5.10.9：最终维护补丁——部分应用提示与回滚文案准确化（2026-12-14）
 
 在 `v5.10.8` 基础上仅修正状态反馈：GUI 在退出码为 0 但有网卡跳过 DNS 写入或待恢复读取失败时显示黄色警告（`gui/MainWindow.xaml.cs`）；`scripts/09-rollback.ps1` 区分 `DnsUnreadable` / `DnsBackupIncomplete` / `OwnedUserModified` 保留原因；`scripts/14-apply-policy.ps1` 在待恢复文件读取失败时输出 `PARTIAL_NOTICE: pending_restore_read_failed`；测试更新 `R18d` 并新增 `R18g`（57 项）。无新功能，保持冻结。
+
+---
+
+### 16.39 v5.10.10：最终收尾维护补丁——GUI 双告警合并、停留优化与运行时校验（2026-12-15）
+
+在 `v5.10.9` 基础上完成最终收尾并正式进入功能冻结期：
+
+1. **双告警合并与布局防截断（`gui/MainWindow.xaml.cs`、`gui/MainWindow.xaml`）**：抽取 `InspectApplyOutputLine` / `ResolveApplyExitZeroOutcome` 合并处理同时出现的 DNS 备份不完整跳过与待恢复文件读取失败告警；进度条内部 `StackPanel` 改为两列 `Grid` 使 `TextTrimming="CharacterEllipsis"` 正确生效，并精简英文双告警横幅。
+2. **Warning / Danger 停留时长延长（`gui/MainWindow.xaml.cs`）**：新增 `_busyCompletedTone` 与 `GetBusyDismissHoldMs`，非模态告警/错误横幅停留延长至 3200 ms（普通成功仍为 750 ms）。
+3. **运行时测试补强（`gui/MainWindow.xaml.cs`、`tests/test-recovery-reliability.ps1`）**：`RunAutomatedSmokeTestAsync` 实跑 4 种 `exit=0` 组合、停留时长矩阵及 `WarnBrush` 绑定；`R18g` 实跑损坏 `pending-adapter-restore.json` 的 `Sync-GuardPendingAdapterRestoreOnDeploy` 保留与 `PARTIAL_NOTICE` 契约校验。
